@@ -1,11 +1,12 @@
 /**
  * 端到端测试：真浏览器 + 假 Canvas + 本地服务
  *
- *   node test/e2e.mjs            全部场景（同时跑，十几秒）
+ *   node test/e2e.mjs            全部场景（同时跑，十来秒）
  *   node test/e2e.mjs 离线       只跑名字里带这几个字的
  *   node test/e2e.mjs --headed   看得见浏览器
  */
 import { runScenarios } from './harness.mjs';
+import { course } from './e2e/course.mjs';
 import { desktop } from './e2e/desktop.mjs';
 import { history } from './e2e/history.mjs';
 import { login } from './e2e/login.mjs';
@@ -16,14 +17,15 @@ import { limited } from './e2e/limited.mjs';
 import { trouble } from './e2e/trouble.mjs';
 
 const SCENARIOS = {
-  手机上走一遍: phone,
+  离线打开和应用更新: offline,
+  '手机：登录和主页面': phone,
+  '手机：看一门课': course,
   登录: login,
   桌面布局: desktop,
   '学校关了 Planner 和日历': limited,
   真实但不规整的数据: messy,
   '刷新失败、令牌失效、退出登录': trouble,
   后退回到原来的位置: history,
-  离线打开和应用更新: offline,
 };
 
 const words = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));

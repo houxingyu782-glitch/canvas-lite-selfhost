@@ -66,7 +66,7 @@ export function basicData() {
       id: 5003,
       course_id: 101,
       name: 'Reading Response: Clean Code',
-      description: '<p>读第 2、3 章，写 300 字感受。</p><script>alert("xss")</script><p onclick="alert(1)">这段文字带危险属性，应该被清理。</p>',
+      description: '<p>读第 2、3 章，写 300 字感受。</p>',
       due_at: at(5, 12),
       points_possible: 20,
       submission_types: ['online_text_entry'],
@@ -91,7 +91,7 @@ export function basicData() {
         score: 18,
         grade: '90%',
         submission_comments: [
-          { id: 8101, author_name: 'TA Grace', comment: '结合第 3 章函数短小原则举的例子很好。<img src=x onerror=alert(1)>', created_at: at(-5, 14, 20) },
+          { id: 8101, author_name: 'TA Grace', comment: '结合第 3 章函数短小原则举的例子很好。', created_at: at(-5, 14, 20) },
         ],
         rubric_assessment: {
           r1: { points: 8, rating_id: 'r1_mid', comments: '可以再展开对比一下命名规范' },
@@ -206,7 +206,7 @@ export function basicData() {
           id: 301,
           name: 'Week 10 · Recursion',
           items: [
-            { id: 1, title: '讲义 PDF', type: 'File', html_url: 'https://example.com/files/lecture10.pdf' },
+            { id: 1, title: '讲义 PDF', type: 'File', content_id: 701, html_url: '{BASE}/courses/101/modules/items/1' },
             { id: 2, title: 'Problem Set 4: Recursion', type: 'Assignment', content_id: 5001, html_url: '{BASE}/courses/101/modules/items/2' },
             { id: 3, title: '补充阅读：递归与栈', type: 'Page', page_url: 'recursion', url: '{BASE}/api/v1/courses/101/pages/recursion', html_url: '{BASE}/courses/101/modules/items/3' },
           ],
@@ -221,6 +221,9 @@ export function basicData() {
           ],
         },
       ],
+    },
+    files: {
+      701: { id: 701, display_name: 'lecture10.pdf', filename: 'lecture10.pdf', 'content-type': 'application/pdf', size: 48213, url: '{BASE}/files/701/download?download_frd=1&verifier=mock' },
     },
     frontPages: {
       101: {
@@ -305,7 +308,7 @@ export function messyData() {
       id: 8002,
       course_id: 201,
       name: 'Design Report 1',
-      description: '<p>换热器设计报告。</p>',
+      description: '<p>换热器设计报告。</p><script>alert("xss")</script><p onclick="alert(1)">带计算过程。</p>',
       due_at: at(-2, 23),
       points_possible: 100,
       submission_types: ['online_upload'],
@@ -314,7 +317,11 @@ export function messyData() {
         { id: 'd1', description: '传热计算', long_description: '<p>写出每一步的假设</p>', points: 60, ratings: [] },
         { id: 'd2', description: '图纸', points: 40, ratings: [] },
       ],
-      submission: submission({ id: 9802, missing: true }),
+      submission: submission({
+        id: 9802,
+        missing: true,
+        submission_comments: [{ id: 8201, author_name: 'Tutor Lee', comment: '还没收到你的报告。<img src=x onerror=alert(1)>', created_at: at(-1, 10) }],
+      }),
     },
     {
       id: 8003,

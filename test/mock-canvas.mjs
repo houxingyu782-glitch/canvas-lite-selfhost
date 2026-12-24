@@ -40,6 +40,12 @@ export async function createMock({ data = basicData(), port = 0 } = {}) {
     const wait = typeof mock.delay === 'function' ? mock.delay(path) : mock.delay;
     if (wait) await new Promise((resolve) => { setTimeout(resolve, wait); });
 
+    // 文件的下载地址自带钥匙（verifier），浏览器直接打开，不带令牌
+    if (/^\/files\/\d+\/download$/.test(path) && url.searchParams.get('verifier')) {
+      send(res, 200, '%PDF-1.4 mock', { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="lecture10.pdf"' });
+      return;
+    }
+
     if (req.headers.authorization !== `Bearer ${mock.token}`) {
       json(401, { errors: [{ message: 'Invalid access token.' }] }, { 'www-authenticate': 'Bearer realm="canvas-lms"' });
       return;

@@ -130,6 +130,8 @@ function createTest(browser) {
 /** scenarios：{ 名字: 函数 }。同时跑几个看机器有几个核 */
 export async function runScenarios(scenarios, options = {}) {
   await fs.mkdir(SHOTS, { recursive: true });
+  // 上次出错时拍的已经过时了，留着会误导人
+  for (const file of await fs.readdir(SHOTS)) if (file.startsWith('出错-')) await fs.rm(path.join(SHOTS, file));
   const browser = await launchChromium(options);
   const queue = Object.entries(scenarios);
   const all = [];

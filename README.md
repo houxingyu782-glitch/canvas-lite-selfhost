@@ -29,13 +29,15 @@ Canvas Lite **只读**：提交作业、测验、讨论回复等操作仍在学�
 
 - **今天**：逾期 / 今天截止 / 7 天内 / 未读公告四个数字，未来 7 天日期条，按天分组的作业和日程时间线，可隐藏已完成
 - **课程**：每门课的当前成绩和下一项作业；课程详情有概览、作业、公告、模块（文件站内直接下载）、成绩五个栏目；课程用 Ed Discussion 的话，「模块」旁边多一个 Ed 入口
+- **作业详情**：要求、附件、自己交过的文件，评分后还有评分细则每项得分和老师评语
 - **成绩构成**：按作业分组权重算出每项占总评多少、已经拿到多少、当前得分，以及总评要达到 50 / 65 / 75 / 85 分剩下的作业平均要拿多少
 - **成绩**：所有课程的 Canvas 官方成绩和构成估算，官方成绩缺失时用估算补位
 - **公告**：所有课程最近 45 天的公告汇总，按课程筛选，未读标记
 - **搜索**：<kbd>/</kbd> 或 <kbd>Ctrl/⌘ K</kbd>，搜课程、作业、公告和模块里的资料
 - **日历订阅**：设置页给出 Canvas 个人日历订阅地址，手机上点一下就能把作业截止时间加进系统日历，Canvas 改了自动更新
 - **布局**：手机底部四个标签，详情全屏；电脑左侧栏，宽屏时详情停靠在右侧
-- 浅色 / 深色模式；PWA，数据先显示本地缓存再后台刷新
+- **离线可用**：应用和数据都存一份在本机，打开不用等网络；断网时显示上次的数据，并写明是什么时候的
+- 浅色 / 深色模式；可以装到手机桌面；发布新版后，用户那边自己更新
 
 ## 为什么需要代理
 
@@ -64,7 +66,7 @@ npm start
 
 | 变量 | 作用 |
 | --- | --- |
-| `CANVAS_HOST=https://canvas.example.edu` | 只转发到这个学校，并在登录页预填地址 |
+| `CANVAS_HOST=https://canvas.example.edu` | 只转发到这个学校，登录页自动填好地址 |
 | `PORT=8788` | 换端口（默认 8787） |
 | `HOST=0.0.0.0` | 让同一 Wi-Fi 下的设备访问（默认只监听本机；同网段的人也能访问，用完关掉） |
 
@@ -87,7 +89,8 @@ npm start
 5. 打开 Wrangler 显示的 `*.pages.dev` 地址。登录页已经填好学校地址，只需粘贴自己的令牌，「代理地址」留空。
 
 - 改了 `CANVAS_ORIGIN` 后要重新部署才生效；一个 Pages 项目对应一个 Canvas 域名
-- 部署会同时上传网页和 `public/_worker.js`。登录后发往 Canvas 的请求会经过这个代理，包含你的 Canvas 令牌，所以**只使用自己管理或信任的部署**
+- 部署会同时上传网页、代理 `public/_worker.js`、安全响应头 `public/_headers` 和分流规则 `public/_routes.json`。登录后发往 Canvas 的请求会经过这个代理，包含你的 Canvas 令牌，所以**只使用自己管理或信任的部署**
+- 网页文件由 Cloudflare 直接返回，只有读 Canvas 数据的请求（`/api/*`）才算进 Workers 的免费额度
 - 仓库根目录不要放 `wrangler.toml`，否则 `pages deploy` 会把它当成 Worker 项目
 
 参考：[Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) · [Pages 环境变量](https://developers.cloudflare.com/pages/functions/bindings/#environment-variables)
@@ -106,7 +109,7 @@ npm ci
 npx wrangler pages deploy public --project-name my-canvas-lite --branch main
 ```
 
-刷新页面即可。如果浏览器还显示旧版，在应用的「设置 → 强制更新到最新版」里更新；已添加到主屏幕的 PWA 不需要重装。
+不用通知用户：应用下次打开时会在后台下载新版，自己换上；已添加到主屏幕的也不需要重装。等不及的话，在「设置 → 强制更新到最新版」里马上更新。
 
 ## 获取 Canvas 个人访问令牌
 
@@ -121,20 +124,25 @@ npx wrangler pages deploy public --project-name my-canvas-lite --branch main
 
 `server/server.mjs` 和 `public/_worker.js` 都只为读取 Canvas 数据服务：
 
-- 只允许 `GET` / `HEAD`
-- Pages 代理只转发到 `CANVAS_ORIGIN` 这一个域名，登录页填的地址必须与它一致
-- 只转发 `Authorization` 请求头，另带一个固定的 User-Agent（Canvas 前面的 CloudFront 会拒绝没有 User-Agent 的请求）；不转发 Cookie，不跟随重定向
-- 回传的响应头只保留内容类型、分页和限流相关的几个
+- 只允许 `GET` / `HEAD`，只转发 `/api/v1/` 下的接口
+- Pages 代理只转发到 `CANVAS_ORIGIN` 这一个域名，登录页填的地址必须与它一致；本地服务不转发到内网地址
+- 请求头只转发令牌和内容格式，带一个 User-Agent（Canvas 前面的 CloudFront 会拒绝没有 User-Agent 的请求）；不转发 Cookie，不跟随重定向
+- 回传的响应头只保留内容类型、分页和限流相关的几个，一律不缓存
+
+网页本身也有一层保护：`public/_headers` 里的内容安全策略（CSP）只允许运行自己站里的脚本，老师写的内容会先清理再显示，就算混进了脚本也跑不起来。令牌先验证，能用才存到浏览器里。
 
 ## 常见问题
 
 | 提示 | 原因和处理 |
 | --- | --- |
 | 请在 Cloudflare Pages 设置中配置 CANVAS_ORIGIN | 没设变量，或格式不对（必须 `https://` 开头、只到域名）。设好后重新部署 |
-| 登录页的 Canvas 地址必须与站点配置的 CANVAS_ORIGIN 一致 | 登录页填的地址和 `CANVAS_ORIGIN` 不同。「设置 → 退出登录」后用预填的地址重新登录 |
+| 登录页的 Canvas 地址必须与站点配置的 CANVAS_ORIGIN 一致 | 登录页填的地址和 `CANVAS_ORIGIN` 不同，用自动填好的那个。已经登录的先「设置 → 退出登录」再重新登录 |
 | Canvas 返回了重定向 | `CANVAS_ORIGIN` 不是最终地址（学校地址会跳转），换成跳转后的地址再部署 |
 | 代理无法连接 Canvas | Cloudflare 暂时连不上学校 Canvas，稍后刷新 |
+| 在这个地址没有找到 Canvas | 学校地址填错了，或者网页是用别的方式托管的，没有带上代理 |
+| 收到的不是 Canvas 数据 | 当前网络要先登录认证（校园网、酒店 Wi-Fi），或者学校地址填错了 |
 | Canvas 令牌无效或已过期 | 令牌没复制完整或已被撤销，回 Canvas 重新生成 |
+| 没有权限看这一项 | 老师没有开放这个栏目，或者课程已经结束。不影响别的内容 |
 | 请求太频繁 | Canvas 对每个账号每 10 分钟约 700 次请求，等几分钟再刷新 |
 | 成绩占比和课程大纲对不上 | 占比来自 Canvas 里的作业分组权重；老师没设权重时只能按分值折算。以大纲和 Canvas 为准 |
 | 「今天」的时间线是空的 | 学校可能关了 Planner，这时只显示 Canvas 待办；两者都没有就是真的没有待办 |
@@ -148,22 +156,29 @@ npx playwright install chromium
 npm test
 ```
 
-`npm test` 先跑代理和成绩计算的单元测试（15 项），再用模拟 Canvas 和测试令牌跑端到端测试（89 项），不需要真实令牌。测试占用端口 8787、8788、9911、9912，运行前先停掉占用这些端口的服务。
+`npm test` 先跑单元测试，再用真浏览器、模拟 Canvas 和测试令牌跑端到端测试，一共十来秒，不需要真实令牌。端口都是随机挑的，不会和正在运行的 `npm start` 冲突。
 
 ```
 public/
-  index.html, manifest.webmanifest, sw.js, icons/
+  index.html, manifest.webmanifest, sw.js, icons/, css/style.css
   _worker.js       Cloudflare Pages 同源代理
-  js/api.js        Canvas REST 封装（分页、错误、限流、缓存）
+  _headers         网页的安全响应头（本地服务也用这一份）
+  _routes.json     只有 /api/* 交给代理，网页文件直接返回
   js/app.js        路由、页面、详情面板、搜索
-  js/grades.js     成绩构成计算
-  css/style.css
+  js/api.js        Canvas REST 封装（分页、错误分类、超时、限流）
+  js/store.js      数据缓存：先用上次的，后台更新
+  js/logic.js      时间、提交状态、「今天」时间线（纯函数）
+  js/grades.js     成绩构成计算（纯函数）
+  js/richtext.js   清理老师写的 HTML，站内链接转成站内跳转
+  js/dom.js        原位更新页面，不丢滚动位置和焦点
+  js/boot.js       画面出来之前先定好浅色还是深色
 server/server.mjs  本地静态托管 + 代理
+scripts/           盖章（版本号和内容摘要）、更新文档截图
 test/              单元测试、端到端测试、模拟 Canvas、真实账号巡检
 docs/screenshots/  说明文档截图
 ```
 
-改了 `public/` 下的文件，记得同时改 `public/js/app.js`、`public/sw.js` 和 `package.json` 里的版本号，否则浏览器的 Service Worker 会继续用旧缓存。工作约定、代码地图、部署后验收和踩过的坑都在 [维护说明.md](维护说明.md)。
+改了 `public/` 下的文件，记得运行 `npm run stamp`（发新版本用 `npm run stamp -- 2.5.1`）：它会把版本号和内容摘要写到该写的地方。忘了的话，用户的浏览器会一直用旧版，所以 `npm test` 会检查。工作约定、代码地图、部署后验收和踩过的坑都在 [维护说明.md](维护说明.md)。
 
 ## 使用许可
 

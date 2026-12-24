@@ -88,6 +88,7 @@
 
 /* scrollbar-gutter：给滚动条留好位置，打开详情、换到短页面时内容不会左右跳 */
 html { -webkit-text-size-adjust: 100%; scroll-padding-top: 16px; scrollbar-gutter: stable; }
+html.panel-dock { background: var(--surface); } /* 面板停靠时，留给滚动条的那一条和面板同色 */
 
 body {
   margin: 0;
