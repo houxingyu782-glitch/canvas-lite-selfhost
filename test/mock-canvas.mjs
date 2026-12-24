@@ -8,6 +8,7 @@
  * 数据在 mock-data.mjs。这里负责把 Canvas 的脾气演得像一点：分页、公告只给 28 天、
  * 有一门课没权限就拒绝整个请求、条目多的模块不带 items、限流时返回 403。
  */
+import fs from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { basicData, messyData } from './mock-data.mjs';
@@ -206,7 +207,7 @@ function inRange(date, start, end) {
   return (!start || time >= Date.parse(start)) && (!end || time <= Date.parse(end));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.argv[2] || 9911);
   const mock = await createMock({ port, data: process.argv[3] === 'messy' ? messyData() : basicData() });
   console.log(`mock canvas on ${mock.url} (token: ${TOKEN})`);

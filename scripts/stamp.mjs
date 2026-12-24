@@ -23,10 +23,14 @@ export function shellFiles() {
   return Array.from(list.matchAll(/'\.\/([^']*)'/g), (m) => m[1] || 'index.html');
 }
 
-export function fingerprint() {
+export function fingerprint(load = (file) => fs.readFileSync(path.join(ROOT, 'public', file))) {
   const hash = createHash('sha256');
   // _headers 也算：安全策略是跟着文件一起存下来的
-  for (const file of [...shellFiles(), '_headers']) hash.update(file).update(fs.readFileSync(path.join(ROOT, 'public', file)));
+  for (const file of [...shellFiles(), '_headers']) {
+    const raw = load(file);
+    // 换行写法不算内容：老的 Windows 检出里可能还是 CRLF，不抹平的话两台电脑算出来不一样
+    hash.update(file).update(/\.(png|ico|woff2)$/.test(file) ? raw : raw.toString('utf8').replace(/\r\n/g, '\n'));
+  }
   return hash.digest('hex').slice(0, 12);
 }
 
@@ -55,7 +59,7 @@ function stamp(version) {
     edit('public/js/app.js', (text) => text.replace(JS_VERSION, `$1${version}$3`));
     edit('public/sw.js', (text) => text.replace(JS_VERSION, `$1${version}$3`));
     // 直接改文字，不用 npm install 重新生成：它会把锁文件里的依赖也动了
-    const top = /("name": "canvas-lite",\n\s*"version": ")([^"]*)(")/g;
+    const top = /("name": "canvas-lite",\s+"version": ")([^"]*)(")/g;
     edit('package.json', (text) => text.replace(top, `$1${version}$3`));
     edit('package-lock.json', (text) => text.replace(top, `$1${version}$3`));
   }
@@ -64,4 +68,4 @@ function stamp(version) {
   console.log(`版本 ${stamps().versions['public/js/app.js']}，内容摘要 ${mark}`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) stamp(process.argv[2]);
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) stamp(process.argv[2]);

@@ -834,7 +834,7 @@
   }
 
   function chip(tone, label) {
-    return `<span class="chip chip-${tone}">${esc(label)}</span>`;
+    return label ? `<span class="chip chip-${tone}">${esc(label)}</span>` : '';
   }
 
   function emptyState(iconName, title, hint = '', extra = '') {

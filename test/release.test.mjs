@@ -18,6 +18,14 @@ test('sw.js 里的内容摘要是最新的', () => {
   assert.equal(stamps().fingerprint, fingerprint(), '改过 public/ 里的文件，跑一下 npm run stamp，不然用户一直看到旧版');
 });
 
+test('换行写法不影响内容摘要（Windows 上 Git 可能把 LF 换成 CRLF）', () => {
+  const crlf = (file) => {
+    const raw = fs.readFileSync(path.join(PUBLIC, file));
+    return file.endsWith('.png') ? raw : Buffer.from(raw.toString('utf8').replace(/\r?\n/g, '\r\n'));
+  };
+  assert.equal(fingerprint(crlf), fingerprint());
+});
+
 test('首页用到的文件都在离线清单里，清单里的文件都存在', () => {
   const shell = shellFiles();
   const used = Array.from(index.matchAll(/(?:src|href)="((?!https?:|#)[^"]+)"/g), (m) => m[1]);

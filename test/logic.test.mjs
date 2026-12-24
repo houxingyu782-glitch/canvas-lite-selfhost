@@ -97,8 +97,12 @@ test('过期没交：在线作业报警，纸质和外部工具只提示', () =>
   assert.equal(status({ submission_types: ['online_upload'], submission: { workflow_state: 'unsubmitted', missing: false } }).overdue, false);
   assert.equal(status({ submission_types: ['online_upload'], submission: { workflow_state: 'unsubmitted', missing: true } }).label, '缺交');
   // 没到截止时间、已经交了的都不受影响
-  assert.equal(L.assignmentStatus({ due_at: at('2026-08-21T23:59:00').toISOString(), submission_types: ['on_paper'] }, NOW).label, '未提交');
+  const soon = at('2026-08-21T23:59:00').toISOString();
+  assert.equal(status({ due_at: soon, submission_types: ['on_paper'] }).label, '未提交');
   assert.equal(status({ submission_types: ['online_upload'], submission: { workflow_state: 'submitted', submitted_at: past } }).done, true);
+  // 连提交记录都没有：助教、旁听的课，自己不用交
+  const mine = (due) => { const { label, overdue, closed } = status({ due_at: due, submission_types: ['online_upload'], submission: undefined }); return [label, overdue, closed]; };
+  assert.deepEqual([mine(at(past).toISOString()), mine(soon), mine(null)], [['已截止', false, true], ['', false, false], ['', false, false]]);
 });
 
 const planned = (type, id, when, plannable = {}, extra = {}) => ({

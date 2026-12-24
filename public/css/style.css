@@ -496,7 +496,8 @@ a.row:hover, button.row:hover { background: var(--hover); }
   color: var(--muted);
 }
 .search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; color: var(--text); }
+/* 输入框的字不能小于 16px，不然 iPhone 点进去会把整页放大 */
+.search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 16px; color: var(--text); }
 
 /* ============================ 今天 ============================ */
 
@@ -1105,7 +1106,7 @@ html.no-chrome .app { margin: 0 !important; padding: 0 !important; }
 .input {
   width: 100%; height: 46px; padding: 0 14px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-  background: var(--surface); color: var(--text); font: inherit;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 16px;
   transition: border-color .15s, box-shadow .15s;
 }
 .input:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
