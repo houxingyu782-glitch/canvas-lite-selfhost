@@ -59,8 +59,10 @@
     return setConfig(config);
   }
 
-  function setConfig(patch) {
+  /** save: false —— 只在这一页生效，不写到本机（登录时令牌还没验证过） */
+  function setConfig(patch, { save = true } = {}) {
     Object.assign(config, patch);
+    if (!save) return config;
     try {
       global.localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
     } catch (e) {

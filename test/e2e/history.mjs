@@ -46,4 +46,18 @@ export async function history(t) {
   t.ok(await t.appears(page, '.module-name', '已更新'), '新数据显示出来了');
   t.ok(near(await scrollY(), before), '滚动位置没动');
   t.ok(await page.locator('#module-302').evaluate((el) => el.open), '展开的模块还是展开的');
+  await page.click('#tabbar a[data-nav="feed"]');
+  await page.waitForSelector('.feed-list');
+  await page.goBack();
+  await page.waitForSelector('.module');
+  t.ok(await page.locator('#module-302').evaluate((el) => el.open) && near(await scrollY(), before), '去别的页面再回来，展开的模块和滚动位置都还在');
+
+  t.step('换筛选');
+  await page.goto(`${site.app}/#/course/101?tab=assignments`);
+  await page.waitForSelector('.assignment-row');
+  await page.evaluate(() => window.scrollTo(0, 100));
+  await page.locator('.filter', { hasText: '待完成' }).click();
+  await page.waitForURL('**filter=todo');
+  t.ok(near(await scrollY(), 100), '换筛选时页面不跳');
+  t.ok((await page.evaluate(() => document.activeElement.textContent)).includes('待完成'), '焦点还在刚点的按钮上');
 }

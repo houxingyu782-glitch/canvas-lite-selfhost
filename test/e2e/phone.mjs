@@ -2,18 +2,12 @@
 import { TOKEN } from '../harness.mjs';
 
 const hashOf = (page) => page.evaluate(() => location.hash);
+const comesFirst = ([a, b]) => !!(document.querySelector(`#panel ${a}`).compareDocumentPosition(document.querySelector(`#panel ${b}`)) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 export async function phone(t) {
   const site = await t.serve();
   const context = await t.browser(site, { signedIn: false });
   const page = await context.newPage();
-
-  t.step('?base= 预填学校地址');
-  const prefillPage = await context.newPage();
-  await prefillPage.goto(`${site.app}/?base=${encodeURIComponent(site.base)}`);
-  await prefillPage.waitForSelector('#setup-form');
-  t.ok((await prefillPage.inputValue('#f-base')) === site.base, '登录链接可预填学校地址');
-  await prefillPage.close();
 
   t.step('首次打开应进入登录页');
   await page.goto(`${site.app}/`);
@@ -22,15 +16,8 @@ export async function phone(t) {
   t.ok(await page.locator('#tabbar').isHidden(), '登录页不显示底部导航');
   await t.shot(page, '01-setup.png');
 
-  t.step('错误令牌应提示');
+  t.step('登录后进入「今天」');
   await page.fill('#f-base', site.base);
-  await page.fill('#f-token', 'wrong-token-000000000000');
-  await page.click('#setup-submit');
-  await page.waitForSelector('#setup-error:not([hidden])', { timeout: 8000 });
-  const errText = await page.textContent('#setup-error');
-  t.ok(/令牌|401|无效/i.test(errText), `错误令牌有提示：${errText.trim().slice(0, 40)}`);
-
-  t.step('正确令牌进入「今天」');
   await page.fill('#f-token', TOKEN);
   await page.click('#setup-submit');
   await page.waitForSelector('.page-today .agenda', { timeout: 10000 });
@@ -150,6 +137,7 @@ export async function phone(t) {
   const commentText = (await page.textContent('#panel .comment-list')).replace(/\s+/g, ' ');
   t.ok(commentText.includes('TA Grace') && commentText.includes('函数短小原则'), '显示老师评语');
   t.ok((await page.locator('#panel .comment-list img').count()) === 0, '评语 HTML 按纯文本转义');
+  t.ok(await page.evaluate(comesFirst, ['.rubric-list', '.detail-desc']), '评过分的作业，先看反馈再看要求');
   await t.shot(page, '08-assignment.png', false);
   await page.click('#panel [data-action="panel-back"]');
   await page.waitForURL('**/#/course/101?tab=assignments');
@@ -171,6 +159,7 @@ export async function phone(t) {
   t.ok((await page.textContent('#panel .detail-desc')).includes('递归本质上是函数调用栈'), '课程页面在面板打开');
   const imgSrc = await page.$eval('#panel .detail-desc img', (img) => img.getAttribute('src')).catch(() => '');
   t.ok(/^https?:\/\//.test(imgSrc), '页面相对图片补全为绝对地址');
+  t.ok(await page.locator('#panel .detail-desc img.equation').count() === 1, 'Canvas 的公式图认得出来（深色模式要反色）');
   await page.click('#panel .detail-desc a[data-internal]');
   await page.waitForURL('**/#/course/101/page/linked-page');
   await page.locator('#panel .detail-desc', { hasText: '这是被链接的页面' }).waitFor();

@@ -49,11 +49,13 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 
-  /** 3/5；不是今年的带上年份 2025/3/5 */
+  /** 3/5；不是今年、又离得远的才带上年份 2025/3/5。年底看下个月的事，1/5 不会认错 */
   function fmtDate(value, now) {
     const d = parseDate(value);
     if (!d) return '';
-    return `${d.getFullYear() !== (now || new Date()).getFullYear() ? `${d.getFullYear()}/` : ''}${DATE_FMT.format(d)}`;
+    const ref = now || new Date();
+    const near = d.getFullYear() === ref.getFullYear() || Math.abs(dayDiff(d, ref)) < 180;
+    return `${near ? '' : `${d.getFullYear()}/`}${DATE_FMT.format(d)}`;
   }
 
   function fmtTime(value) {
@@ -328,16 +330,31 @@
   /** 过期超过这么久的就不再提醒 */
   const PAST_WINDOW = 14 * DAY;
 
+  /** 某个时刻在另一个时区是几月几号；返回本机时区里那一天的零点。认不出时区就返回空 */
+  function dayInZone(d, timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(d);
+      const [year, month, day] = ['year', 'month', 'day'].map((type) => Number(parts.find((p) => p.type === type).value));
+      return new Date(year, month - 1, day);
+    } catch (e) {
+      return null;
+    }
+  }
+
   /** 全天日程按「日期」算，不按时刻：人在国外时，学校的零点可能落在本地的前一天 */
-  function eventStart(p) {
-    const m = p.all_day && /^(\d{4})-(\d\d)-(\d\d)$/.exec(p.all_day_date || '');
-    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : p.start_at || null;
+  function eventStart(p, zone) {
+    const start = parseDate(p.start_at);
+    if (!p.all_day) return start;
+    const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(p.all_day_date || '');
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return (start && zone && dayInZone(start, zone)) || start; // Planner 不给日期，按学校时区算
   }
 
   /** 把 Planner + To-do 合成一条时间线。
-   *  lookup(courseId, assignmentId)：可选，返回已缓存的作业对象，用来补上提交方式等 Planner 不给的信息 */
+   *  lookup(courseId, assignmentId)：可选，返回已缓存的作业对象，用来补上提交方式等 Planner 不给的信息；
+   *  zone：可选，学校的时区，用来判断全天日程是哪一天 */
   function buildAgenda(planner, todo, options) {
-    const { now = new Date(), lookup = null } = options || {};
+    const { now = new Date(), lookup = null, zone = '' } = options || {};
     const map = new Map();
     // 作业用作业编号去重（Planner 和 To-do 会重复）；其他事项用自己的编号，
     // 不能用标题：每周同名的辅导课、实验课会被合并成一条
@@ -368,7 +385,7 @@
         title: p.title || p.name || '未命名事项',
         courseId,
         assignmentId,
-        dueAt: (isEvent ? eventStart(p) : p.due_at || p.todo_date) || entry.plannable_date || null,
+        dueAt: (isEvent ? eventStart(p, zone) : p.due_at || p.todo_date) || entry.plannable_date || null,
         endAt: isEvent ? p.end_at || null : null,
         allDay: isEvent && !!p.all_day,
         location: isEvent ? String(p.location_name || '').trim() : '',

@@ -237,7 +237,7 @@ export function basicData() {
           url: 'recursion',
           updated_at: at(-2, 10),
           html_url: '{BASE}/courses/101/pages/recursion',
-          body: '<h3>为什么用栈</h3><p>递归本质上是函数调用栈的展开。</p><p><img src="/images/stack.png" alt="栈示意"></p><p><a href="{BASE}/courses/101/pages/linked-page">相关页面</a></p>',
+          body: '<h3>为什么用栈</h3><p>递归本质上是函数调用栈的展开。</p><p><img src="/images/stack.png" alt="栈示意"></p><p>展开的次数：<img class="equation_image" src="/equation_images/T%255Cleft(n%255Cright)" alt="LaTeX: T\\left(n\\right)"></p><p><a href="{BASE}/courses/101/pages/linked-page">相关页面</a></p>',
         },
         'linked-page': {
           title: '相关页面', url: 'linked-page', updated_at: at(-1), html_url: '{BASE}/courses/101/pages/linked-page', body: '<p>这是被链接的页面，说明站内跳转成功。</p>',
@@ -310,6 +310,10 @@ export function messyData() {
       points_possible: 100,
       submission_types: ['online_upload'],
       html_url: '{BASE}/courses/201/assignments/8002',
+      rubric: [
+        { id: 'd1', description: '传热计算', long_description: '<p>写出每一步的假设</p>', points: 60, ratings: [] },
+        { id: 'd2', description: '图纸', points: 40, ratings: [] },
+      ],
       submission: submission({ id: 9802, missing: true }),
     },
     {
@@ -371,7 +375,7 @@ export function messyData() {
       short_name: 'Sam',
       login_id: 'srivera',
       primary_email: 'sam.rivera@example.edu',
-      avatar_url: null,
+      avatar_url: '{BASE}/images/thumbnails/77/gone.png', // 已经取不到了
       time_zone: 'Australia/Sydney',
       calendar: { ics: 'https://canvas.example.edu/feeds/calendars/user_demo5678.ics' },
     },

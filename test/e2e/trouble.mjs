@@ -33,6 +33,15 @@ export async function trouble(t) {
   await page.click('#course-body [data-action="retry"]');
   t.ok(await t.appears(page, '#course-body .module', 'Week 10'), '重试后正常显示');
 
+  t.step('课程页取不到作业');
+  const fresh = await (await t.browser(site)).newPage();
+  mock.failing = (path) => (/planner|todo|assignments/.test(path) ? 'server' : undefined);
+  await fresh.goto(`${site.app}/#/courses`);
+  t.ok(await t.appears(fresh, '.course-tile', '作业没加载出来'), '卡片上照实说没加载出来，不会一直写「正在加载」');
+  mock.failing = () => undefined;
+  await fresh.click('.note-warn [data-action="retry"]');
+  t.ok(await t.appears(fresh, '.course-tile', 'Problem Set 4'), '重试后显示下一项作业');
+
   t.step('令牌被撤销');
   await page.goto(`${site.app}/#/course/101?tab=assignments`);
   await page.waitForSelector('.assignment-row');
@@ -45,23 +54,20 @@ export async function trouble(t) {
   await page.waitForSelector('.assignment-row');
   t.ok((await page.evaluate(() => location.hash)) === '#/course/101?tab=assignments', '重新登录后回到刚才那一页');
 
-  t.step('两个标签页，一边退出登录');
+  t.step('同时开着两个标签页');
   const other = await context.newPage();
   await other.goto(`${site.app}/#/home`);
-  await other.waitForSelector('.page-today .agenda');
+  await other.waitForSelector('#tabbar a[data-nav="feed"] .badge');
+  await page.goto(`${site.app}/#/feed`);
+  await page.click('[data-action="mark-all-read"]');
+  t.ok(await t.becomes(other, () => !document.querySelector('#tabbar a[data-nav="feed"] .badge')), '一边看过公告，另一边的未读角标也消失');
   await page.goto(`${site.app}/#/me`);
   await page.waitForSelector('.profile-card');
   t.ok(await dataKeys() > 3, '数据存在本机');
   await page.click('[data-action="logout"]');
   await page.waitForSelector('#setup-form');
-  t.ok(await other.waitForSelector('#setup-form').then(() => true, () => false), '另一个标签页也跟着退出');
+  t.ok(await other.waitForSelector('#setup-form').then(() => true, () => false), '一边退出登录，另一边也跟着退出');
   await other.waitForTimeout(300);
   t.ok(await dataKeys() === 0, '本机的数据都删干净了');
   t.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes(mock.token), '令牌也删掉了');
-
-  t.step('站点配好了学校地址');
-  const own = await t.serve({ canvasHost: 'canvas.example.edu' });
-  const visitor = await (await t.browser(own, { signedIn: false })).newPage();
-  await visitor.goto(`${own.app}/`);
-  t.ok(await t.becomes(visitor, () => document.querySelector('#f-base')?.value === 'https://canvas.example.edu'), '登录页自动填好学校地址');
 }

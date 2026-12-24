@@ -8,6 +8,7 @@
 import { runScenarios } from './harness.mjs';
 import { desktop } from './e2e/desktop.mjs';
 import { history } from './e2e/history.mjs';
+import { login } from './e2e/login.mjs';
 import { messy } from './e2e/messy.mjs';
 import { offline } from './e2e/offline.mjs';
 import { phone } from './e2e/phone.mjs';
@@ -16,6 +17,7 @@ import { trouble } from './e2e/trouble.mjs';
 
 const SCENARIOS = {
   手机上走一遍: phone,
+  登录: login,
   桌面布局: desktop,
   '学校关了 Planner 和日历': limited,
   真实但不规整的数据: messy,

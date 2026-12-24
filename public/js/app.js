@@ -46,6 +46,7 @@
   const PREFS_KEY = 'canvas-lite.prefs.v2';
   const SEEN_KEY = 'canvas-lite.seen.v1';
   const SCROLL_KEY = 'canvas-lite.scroll';
+  const MODULES_KEY = 'canvas-lite.modules';
   const UPDATED_KEY = 'canvas-lite.updated';
 
   const state = {
@@ -138,17 +139,19 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
   };
 
-  const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f43f5e', '#3b82f6', '#84cc16'];
+  const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#c026d3', '#0f766e', '#f472b6', '#a16207', '#65a30d'];
 
   function fullName(profile) {
     if (!profile) return '同学';
     return profile.short_name || profile.name || profile.display_name || '同学';
   }
 
+  const badAvatars = new Set(); // 取不到的头像（断网、已经换掉），改用名字的首字母
+
   function avatarHtml(profile, size) {
     const px = size || 36;
     const url = profile && !/avatar-50\.png/.test(profile.avatar_url || '') ? safeUrl(profile.avatar_url, API.canvasOrigin()) : '';
-    if (url) return `<img class="avatar-img" src="${esc(url)}" alt="" width="${px}" height="${px}" loading="lazy" referrerpolicy="no-referrer">`;
+    if (url && !badAvatars.has(url)) return `<img class="avatar-img" src="${esc(url)}" alt="" width="${px}" height="${px}" loading="lazy" referrerpolicy="no-referrer">`;
     const text = profile ? fullName(profile).trim().slice(0, 1).toUpperCase() : '';
     return `<span class="avatar-fallback" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.42)}px">${esc(text || 'C')}</span>`;
   }
@@ -311,7 +314,10 @@
     const todo = store.peek('todo');
     if (!planner && !todo) return null;
     const stamp = `${dataVersion}:${Math.floor(Date.now() / 30000)}`;
-    if (agendaMemo.stamp !== stamp) agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment }) };
+    if (agendaMemo.stamp !== stamp) {
+      const { time_zone: zone } = store.peek('profile') || {};
+      agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment, zone }) };
+    }
     return agendaMemo.list;
   }
 
@@ -579,7 +585,9 @@
     render();
   }
 
-  function render(scroll = { page: 0, panel: 0 }) {
+  /** scroll：前进后退时传进来，这一页上次滚到哪里 */
+  function render(scroll) {
+    takePrefill();
     const route = parseHash(location.hash);
     state.renderedUrl = location.href;
     closeOverlays();
@@ -597,13 +605,13 @@
     const matched = matchRoute(DETAIL_ROUTES, route.path);
     if (matched) {
       const under = (history.state && history.state.canvasLiteBase) || currentBase() || baseForDetail(matched, route.query);
-      if (under !== base.hash) renderBase(under, scroll.page);
-      openDetail(matched, route, scroll.panel);
+      if (under !== base.hash) renderBase(under, scroll);
+      openDetail(matched, route, scroll ? scroll.panel : 0);
       return;
     }
 
     closeDetail();
-    if (route.hash !== base.hash) return void renderBase(route.hash, scroll.page);
+    if (route.hash !== base.hash) return void renderBase(route.hash, scroll);
     updateChrome();
     updateTitle();
   }
@@ -618,7 +626,10 @@
   });
   window.addEventListener('pagehide', () => {
     rememberScroll();
-    try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(Array.from(scrollMemo).slice(-50))); } catch (e) { /* 忽略 */ }
+    try {
+      sessionStorage.setItem(SCROLL_KEY, JSON.stringify(Array.from(scrollMemo).slice(-50)));
+      sessionStorage.setItem(MODULES_KEY, JSON.stringify(Array.from(openModules).slice(-200)));
+    } catch (e) { /* 忽略 */ }
   });
   // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去
   ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
@@ -688,13 +699,25 @@
     const focus = base.scrollToId && document.getElementById(base.scrollToId);
     if (focus) {
       base.scrollToId = '';
+      focus.open = true; // 原位更新不动折叠状态，点名要看的模块得自己打开
       setTimeout(() => focus.scrollIntoView({ block: 'start', behavior: smooth() }), 60);
     }
   }
 
-  function renderBase(hash, scroll = 0) {
+  /** 横着滚的筛选条、栏目条：选中的那个要露在外面 */
+  function revealActive() {
+    $$('.chip-scroll, .tabs', app).forEach((row) => {
+      const on = $('.on', row);
+      if (on && on.offsetLeft + on.offsetWidth > row.offsetLeft + row.clientWidth) row.scrollLeft = on.offsetLeft - row.offsetLeft - 48;
+    });
+  }
+
+  function renderBase(hash, scroll) {
     const route = parseHash(hash);
     const matched = matchRoute(BASE_ROUTES, route.path) || { view: notFoundView, nav: null, params: [] };
+    // 同一页里换栏目、换筛选：原位更新，页头不闪，焦点也还在刚点的按钮上
+    const same = base.view === matched.view && String(base.params) === String(matched.params);
+    const stay = same && !scroll && base.query.get('tab') === route.query.get('tab');
     Object.assign(base, {
       hash: route.hash,
       view: matched.view,
@@ -707,12 +730,13 @@
     state.courseFilter = '';
     want.page = 0;
     root.classList.toggle('no-chrome', matched.view === setupView);
-    paintBase({ renew: true, reset: true });
-    window.scrollTo(0, 0);
-    want.page = scroll;
+    paintBase({ renew: true, reset: !same });
+    if (!same) revealActive();
+    if (!stay) window.scrollTo(0, 0);
+    want.page = scroll ? scroll.page : 0;
     applyScroll();
     if (matched.view === setupView) {
-      $('#f-token').focus();
+      $($('#f-base').value ? '#f-token' : '#f-base').focus({ preventScroll: true });
       return void prefillAddress();
     }
     // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上
@@ -911,21 +935,21 @@
 
   /* ============================ 页面：首次设置 ============================ */
 
-  function setupView({ query }) {
-    const params = new URLSearchParams(location.search || '');
-    query.forEach((v, k) => params.set(k, v));
-    if (params.get('base') || params.get('proxy')) {
-      state.prefill = {
-        base: API.normalizeBaseUrl(params.get('base') || ''),
-        proxy: API.normalizeProxyUrl(params.get('proxy') || ''),
-      };
-      try {
-        history.replaceState(history.state, '', location.pathname + '#/setup');
-        state.renderedUrl = location.href;
-      } catch (e) { /* 老浏览器忽略 */ }
+  /** 登录链接可以带上学校地址（?base=…&proxy=…），记下来填进表单，再从网址里去掉 */
+  function takePrefill() {
+    const params = new URLSearchParams(location.search);
+    parseHash(location.hash).query.forEach((value, key) => params.set(key, value));
+    if (!params.get('base') && !params.get('proxy')) return;
+    if (!API.isConfigured()) {
+      state.prefill = { base: API.normalizeBaseUrl(params.get('base')), proxy: API.normalizeProxyUrl(params.get('proxy')) };
     }
-    const prefillBase = (state.prefill && state.prefill.base) || config.baseUrl || '';
-    const prefillProxy = (state.prefill && state.prefill.proxy) || config.proxyUrl || '';
+    history.replaceState(history.state, '', location.pathname + location.hash.split('?')[0]);
+  }
+
+  function setupView() {
+    const { base: linkBase = '', proxy: linkProxy = '' } = state.prefill || {};
+    const prefillBase = linkBase || config.baseUrl;
+    const prefillProxy = linkProxy || config.proxyUrl;
 
     return {
       title: '连接 Canvas',
@@ -959,8 +983,9 @@
               </span>
               <span class="field-hint">令牌保存在此浏览器。读取数据时，部署的代理会把令牌转发给 Canvas。</span>
             </label>
-            <details class="advanced">
+            <details class="advanced" ${linkProxy ? 'open' : ''}>
               <summary>代理地址（可选）</summary>
+              ${linkProxy ? `<div class="note note-warn" role="alert">${icon('alert')}<span>这个地址是登录链接带来的，你的令牌会经过它。不是你自己的代理就把它清空。</span></div>` : ''}
               <input class="input" id="f-proxy" type="url" inputmode="url" autocapitalize="off" spellcheck="false" aria-label="代理地址"
                 placeholder="https://canvas-proxy.xxx.workers.dev" value="${esc(prefillProxy)}">
               <p class="field-hint">使用本地服务或本项目的 Cloudflare Pages 部署时留空。</p>
@@ -988,7 +1013,9 @@
   async function prefillAddress() {
     const address = await API.siteCanvas();
     const input = $('#f-base');
-    if (address && input && !input.value) input.value = address;
+    if (!address || !input || input.value) return;
+    input.value = address;
+    if (document.activeElement === input) $('#f-token').focus({ preventScroll: true });
   }
 
   async function submitSetup() {
@@ -1018,9 +1045,10 @@
 
     submit.disabled = true;
     submit.innerHTML = '<span class="spinner"></span> 正在验证…';
-    API.setConfig({ baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) });
+    API.setConfig({ baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) }, { save: false });
     try {
       const profile = await API.testConnection();
+      API.setConfig({}); // 能用，这才存到本机
       const target = state.returnTo || '#/home';
       store.clear();
       store.put('profile', profile);
@@ -1028,7 +1056,7 @@
       toast(`欢迎，${fullName(profile)}`, 'ok');
       go(target, { replace: true, reset: true });
     } catch (err) {
-      API.setConfig({ token: '' });
+      API.setConfig({ token: '' }, { save: false });
       fail(err.message || '连接失败，请检查地址和令牌。', tokenInput);
       submit.disabled = false;
       submit.textContent = '连接 Canvas';
@@ -1186,8 +1214,7 @@
 
     let status = '';
     if (item.ongoing) status = chip('info', '进行中');
-    else if (!item.state) status = chip('muted', item.typeLabel);
-    else if (item.done || item.state.redo) status = chip(item.state.tone, item.state.label);
+    else if (item.state && (item.done || item.state.redo)) status = chip(item.state.tone, item.state.label);
     else if (item.overdue) status = chip('danger', '逾期');
     else if (item.closed) status = chip('muted', '已截止');
     else if (item.due.soon) status = chip('danger', '24 小时内');
@@ -1235,9 +1262,11 @@
   function coursesView({ use, peek }) {
     const res = use(DATA.courses);
     const all = courses();
-    // 卡片上的「下一项」用已经加载过的数据算，变了会跟着重画
-    peek(DATA.planner);
-    peek(DATA.todo);
+    // 卡片上的「下一项」先看时间线；各门课的作业列表到了再补全，变了会跟着重画
+    const planner = use(DATA.planner);
+    const todo = use(DATA.todo);
+    const waiting = isLoading(planner) || isLoading(todo);
+    const partial = !waiting && ((planner.data === undefined && !isDenied(planner)) || todo.data === undefined);
     const term = currentTerm(all);
     const word = state.courseFilter.trim().toLowerCase();
     const shown = word ? all.filter((c) => `${c.name} ${c.course_code || ''}`.toLowerCase().includes(word)) : all;
@@ -1247,17 +1276,18 @@
       title: '课程',
       html: page(`
         ${pageHeader('课程', { sub: res.data ? `${all.length} 门进行中${term ? ' · ' + esc(term) : ''}` : '' })}
-        ${staleNote(res)}
+        ${staleNote(res, planner, todo)}
+        ${partial ? warnNote('partial', '有一部分事项没加载出来，下面的「下一项」可能不全。') : ''}
         ${show(res, () => (all.length ? `
           <label class="search-box">${icon('search')}<input id="course-search" type="search" placeholder="筛选课程" value="${esc(state.courseFilter)}" autocomplete="off" spellcheck="false" aria-label="筛选课程"></label>
-          <div class="course-grid" id="course-list">${shown.length ? shown.map((c) => courseTile(c, peek(DATA.assignments(c.id)))).join('') : '<p class="empty-inline">没有匹配的课程</p>'}</div>
+          <div class="course-grid" id="course-list">${shown.length ? shown.map((c) => courseTile(c, peek(DATA.assignments(c.id)), waiting)).join('') : '<p class="empty-inline">没有匹配的课程</p>'}</div>
           ${res.data.truncated ? '<p class="empty-inline">课程较多，只显示了前一部分</p>' : ''}`
           : emptyState('book', '还没有进行中的课程', '如果刚开学，可能课程还没发布')))}
         ${hidden ? `<p class="page-foot">另有 ${hidden} 门课还没开放或已经结束，Canvas 不让看内容，这里就没有列出来。</p>` : ''}`),
     };
   }
 
-  function courseTile(course, assignments) {
+  function courseTile(course, assignments, waiting) {
     const title = splitCourseTitle(course);
     const grade = courseGrade(course);
     const agenda = agendaNow();
@@ -1266,11 +1296,11 @@
     const due = work.length ? dueMeta(work[0].dueAt) : null;
     const next = due
       ? `${icon('clock')}<span class="ct-next-title">${esc(work[0].title)}</span><span class="due due-${due.tone}">${esc(due.label)}</span>${work.length > 1 ? `<span class="ct-more">+${work.length - 1}</span>` : ''}`
-      : known ? `${icon('check')}<span class="muted">近期没有要交的</span>` : `${icon('clock')}<span class="muted">正在加载作业…</span>`;
+      : `${icon(known ? 'check' : 'clock')}<span class="muted">${known ? '近期没有要交的' : waiting ? '正在加载作业…' : '作业没加载出来'}</span>`;
     return `<a class="course-tile" href="#/course/${esc(course.id)}" style="--c:${colorOf(course.id)}">
       <span class="ct-top">
         <span class="ct-code">${esc(courseCode(course) || '课程')}</span>
-        ${course.is_favorite ? '<span class="ct-star" title="已收藏">★</span>' : ''}
+        ${course.is_favorite ? '<span class="ct-star" role="img" aria-label="已收藏" title="已收藏">★</span>' : ''}
         <span class="ct-grade">${grade.score != null ? `${esc(formatScore(grade.score))}<small>%${grade.grade ? ' · ' + esc(grade.grade) : ''}</small>` : '<small>暂无成绩</small>'}</span>
       </span>
       <span class="ct-name">${esc(title.name)}</span>
@@ -1484,6 +1514,10 @@
 
   /* ---------- 模块 ---------- */
 
+  // 手动展开、收起过的模块。去别处看一眼再回来，还是原来的样子（不然滚动位置也对不上）
+  const openModules = new Map();
+  try { JSON.parse(sessionStorage.getItem(MODULES_KEY) || '[]').forEach(([id, open]) => openModules.set(id, open)); } catch (e) { /* 忽略 */ }
+
   function modulesBody(course, { query, use, peek }) {
     const res = use(DATA.modules(course.id));
     const focusId = query.get('module');
@@ -1495,10 +1529,11 @@
         <div class="module-tools"><button class="btn btn-ghost btn-sm" data-action="modules-toggle" type="button">全部展开 / 收起</button></div>
         <div class="stack">${list.map((m, index) => {
           const focus = String(m.id) === focusId;
+          const open = focus || (openModules.has(String(m.id)) ? openModules.get(String(m.id)) : index === 0);
           const count = Array.isArray(m.items) ? m.items.filter((i) => String(i.type).toLowerCase() !== 'subheader').length : m.items_count || 0;
           const opens = parseDate(m.unlock_at);
           const locked = m.state === 'locked' ? (opens && opens > new Date() ? `${fmtDateTime(opens)} 开放` : '未开放') : '';
-          return `<details class="card module ${focus ? 'module-focus' : ''}" id="module-${esc(m.id)}" ${index === 0 || focus ? 'open' : ''}>
+          return `<details class="card module ${focus ? 'module-focus' : ''}" id="module-${esc(m.id)}" ${open ? 'open' : ''}>
             <summary>
               <span class="module-name">${esc(m.name || `模块 ${index + 1}`)}</span>
               ${locked ? chip('muted', locked) : ''}
@@ -1722,7 +1757,7 @@
           }).join('')}
         </div>` : ''}
         ${show(ready ? res : { ...res, data: undefined }, () => (list.length
-          ? `<div class="card list feed-list">${list.map((a) => announcementRow(a, 'feed', true)).join('')}</div>`
+          ? `<div class="card list feed-list">${list.map((a) => announcementRow(a, 'feed', true)).join('')}</div>${res.data.truncated ? `<p class="page-foot">公告太多，只列了最近的 ${all.length} 条</p>` : ''}`
           : emptyState('megaphone', '没有公告', `${filter ? '这门课' : ''}最近 ${FEED_DAYS} 天${filter ? '' : '各门课都'}没有发公告`)))}`, 'page-feed'),
     };
   }
@@ -2008,6 +2043,11 @@
     const fact = (ic, label, html, cls = '') => (html ? `<div><dt>${icon(ic)} ${label}</dt><dd class="${cls}">${html}</dd></div>` : '');
     const when = (value) => (parseDate(value) ? `${esc(fmtDateTime(value))}<small>${esc(fmtRelative(value))}</small>` : '');
 
+    const rubric = rubricHtml(a);
+    const feedback = `${commentsHtml(sub)}${submittedHtml(sub, courseId)}`;
+    const task = `${a.description || !a.locked_for_user ? richText(a.description, courseId, '老师没有写作业说明。') : ''}${fileList(a.attachments)}`;
+    const marked = sub.score != null || !!sub.rubric_assessment;
+
     return {
       title: a.name,
       href,
@@ -2026,11 +2066,7 @@
           ${fact('chart', '得分', st.missing ? '' : scoreHtml(a))}
         </dl>
         ${lockNote(a, '作业说明')}
-        ${rubricHtml(a)}
-        ${commentsHtml(sub)}
-        ${submittedHtml(sub, courseId)}
-        ${fileList(a.attachments)}
-        ${a.description || !a.locked_for_user ? richText(a.description, courseId, '老师没有写作业说明。') : ''}
+        ${marked ? `${rubric}${feedback}${task}` : `${feedback}${task}${rubric}`}
         <div class="panel-cta">
           <a class="btn btn-primary btn-block" href="${esc(href)}" target="_blank" rel="noopener">在 Canvas 中${st.done ? '查看' : '提交 / 查看'} ${icon('external')}</a>
           <p class="page-foot">Canvas Lite 只读：交作业、测验仍在 Canvas 完成。</p>
@@ -2247,6 +2283,7 @@
   }
 
   let focusBefore = null;
+  let closeWatcher = null;
 
   function openOverlay(el, html) {
     closeOverlays();
@@ -2254,13 +2291,18 @@
     el.innerHTML = html;
     el.hidden = false;
     updateInert();
-    requestAnimationFrame(() => el.classList.add('open'));
+    // 安卓的返回键、返回手势：先关弹层，而不是直接退到上一页
+    if (window.CloseWatcher) {
+      closeWatcher = new window.CloseWatcher();
+      closeWatcher.addEventListener('close', closeOverlays);
+    }
   }
 
   function closeOverlays() {
     if (palette.hidden && sheet.hidden) return;
+    if (closeWatcher) closeWatcher.destroy();
+    closeWatcher = null;
     [palette, sheet].forEach((el) => {
-      el.classList.remove('open');
       el.hidden = true;
       el.innerHTML = '';
     });
@@ -2511,7 +2553,7 @@
       // 没网时把离线文件删掉，就再也打不开了
       if (navigator.onLine === false) return void toast('现在离线，联网后再更新', 'danger');
       try {
-        if (window.caches) await Promise.all((await caches.keys()).map((key) => caches.delete(key)));
+        if (window.caches) await Promise.all((await caches.keys()).filter((key) => key.startsWith('canvas-lite-')).map((key) => caches.delete(key)));
         if (navigator.serviceWorker) await Promise.all((await navigator.serviceWorker.getRegistrations()).map((reg) => reg.unregister()));
       } catch (e) { /* 忽略 */ }
       location.reload();
@@ -2561,6 +2603,16 @@
       paintBase();
     }
   });
+
+  // 这两种事件不冒泡，要在捕获阶段听
+  document.addEventListener('toggle', (event) => {
+    if (event.target.matches('details.module')) openModules.set(event.target.id.replace('module-', ''), event.target.open);
+  }, true);
+  document.addEventListener('error', (event) => {
+    if (!event.target.matches || !event.target.matches('.avatar-img') || badAvatars.has(event.target.src)) return;
+    badAvatars.add(event.target.src);
+    paintBase();
+  }, true);
 
   document.addEventListener('submit', (event) => {
     if (event.target.id !== 'setup-form') return;
@@ -2622,6 +2674,7 @@
 
   window.addEventListener('online', () => {
     root.classList.remove('is-offline');
+    badAvatars.clear();
     toast('网络已恢复', 'ok');
     store.forgiveNetwork();
     renewVisible();
@@ -2643,6 +2696,10 @@
 
   // 在另一个标签页退出登录或换了账号：这边跟着变，否则这边会把旧令牌又写回去
   window.addEventListener('storage', (event) => {
+    if (event.key === SEEN_KEY) { // 那边看过的公告，这边也不再算未读
+      state.seen = loadSeen();
+      return void paintBase();
+    }
     if (event.key !== null && event.key !== API.CONFIG_KEY) return;
     const account = () => `${config.baseUrl}|${config.token}`;
     const before = account();
@@ -2652,7 +2709,7 @@
     API.cancelAll();
     store.reset();
     Object.assign(state, { feedIds: null, setupNotice: '' });
-    base.hash = null;
+    Object.assign(base, { hash: null, view: null });
     render();
   });
 

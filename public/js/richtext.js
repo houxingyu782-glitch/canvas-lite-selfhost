@@ -119,6 +119,8 @@
       }
       if (tag === 'A') cleanLink(el, href);
       if (tag === 'IMG') {
+        // Canvas 的公式是一张黑字透明底的图，深色模式下要反色才看得见
+        if (/\/equation_images\//.test(el.getAttribute('src') || '')) el.className = 'equation';
         el.setAttribute('loading', 'lazy');
         el.setAttribute('decoding', 'async');
         el.setAttribute('referrerpolicy', 'no-referrer');
@@ -131,6 +133,7 @@
     };
 
     const cleanLink = (a, href) => {
+      if (href.trim() === '#') return void a.removeAttribute('href'); // 只是占位，点了没有去处
       if (/^#./.test(href)) {
         a.setAttribute('href', `#rt-${decode(href.slice(1))}`);
         a.setAttribute('data-action', 'scroll-to');

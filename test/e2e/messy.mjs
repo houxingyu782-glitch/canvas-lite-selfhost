@@ -21,6 +21,7 @@ export async function messy(t) {
   t.ok((await t.text(page, '.agenda-row:has-text("停课复习周") .ar-time')) === '全天', '全天的日程不写 00:00');
   t.ok(await page.locator('div.agenda-row', { hasText: '还图书馆的书' }).count() === 1, '自己写的备忘不带链接（Canvas 给的是接口地址）');
   t.ok(await t.appears(page, '.today-side .mini-row', '实验室搬到 3 楼'), '有一门课不让看公告，不影响别的课');
+  t.ok(await t.appears(page, '.page-header .avatar-fallback', 'S'), '头像取不到时用名字的首字母');
   await t.shot(page, '15-messy-today.png');
 
   t.step('公告');
@@ -53,6 +54,8 @@ export async function messy(t) {
   await open('#/course/201/a/8004', '#panel:not([hidden]) .note');
   t.ok((await t.text(page, '#panel')).includes('才开放'), '还没开放的作业说明什么时候开放');
   t.ok(!(await t.text(page, '#panel')).includes('老师没有写作业说明'), '不会说成老师没写说明');
+  await open('#/course/201/a/8002', '#panel .rubric-list');
+  t.ok(await page.evaluate(() => !!(document.querySelector('#panel .detail-desc').compareDocumentPosition(document.querySelector('#panel .rubric-list')) & Node.DOCUMENT_POSITION_FOLLOWING)), '没评分的作业先写要求，再列评分标准');
 
   t.step('设置');
   await open('#/me', '.profile-card');

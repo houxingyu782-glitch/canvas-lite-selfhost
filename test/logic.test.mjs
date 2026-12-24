@@ -31,9 +31,12 @@ test('零点写成 00:00，不写 24:00', () => {
   assert.equal(L.dueMeta(at('2026-08-20T00:00:00'), { now: NOW }).label, '明天 00:00');
 });
 
-test('日期：今年不写年份，往年写清楚', () => {
+test('日期：今年不写年份，往年写清楚；年底看下个月不用写', () => {
   assert.equal(L.fmtDate(at('2026-03-05T10:00:00'), NOW), '3/5');
   assert.equal(L.fmtDate(at('2025-03-05T10:00:00'), NOW), '2025/3/5');
+  assert.equal(L.fmtDate(at('2027-01-05T10:00:00'), at('2026-12-20T10:00:00')), '1/5');
+  assert.equal(L.fmtDate(at('2026-12-20T10:00:00'), at('2027-01-05T10:00:00')), '12/20');
+  assert.equal(L.fmtDate(at('2027-08-05T10:00:00'), at('2026-12-20T10:00:00')), '2027/8/5');
   assert.equal(L.fmtRelative(at('2025-03-05T10:00:00'), NOW), '2025/3/5');
   assert.equal(L.fmtRelative(at('2026-08-19T13:20:00'), NOW), '40 分钟前');
   assert.equal(L.fmtRelative(at('2026-08-22T14:00:00'), NOW), '3 天后');
@@ -165,6 +168,16 @@ test('时间线：标记完成、过期太久、备忘链接、进行中的日�
   assert.equal(byId(24), undefined, '已经结束的日程不显示');
   assert.equal(L.dayKey(agenda.find((i) => i.title === '考试周').day), '20260819', '跨天日程归在今天');
   assert.deepEqual([byId(26).due.label, byId(26).ongoing], ['今天 全天', true]);
+});
+
+test('时间线：全天日程按学校的日期算', () => {
+  // 奥克兰的 8/21 零点，在悉尼是 8/20 晚上 10 点
+  const midnight = '2026-08-20T12:00:00Z';
+  const holiday = [planned('calendar_event', 30, '2026-08-20T22:00:00', { all_day: true, start_at: midnight, end_at: midnight })];
+  const day = (options) => L.dayKey(L.buildAgenda(holiday, [], { now: NOW, ...options })[0].day);
+  assert.equal(day({ zone: 'Pacific/Auckland' }), '20260821');
+  assert.equal(day({}), '20260820', '不知道学校时区时按本机的日期');
+  assert.equal(day({ zone: '乱写的时区' }), '20260820');
 });
 
 test('课程：被日期限制的不列，标题和代码能拆开', () => {
