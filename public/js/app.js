@@ -2015,7 +2015,7 @@
             <details class="help-row"><summary>快捷键</summary><div class="help-body">
               <p><kbd>/</kbd> 或 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd> 搜索；<kbd>Esc</kbd> 关闭详情面板或弹窗。</p></div></details>
             <details class="help-row"><summary>令牌会过期吗？怎么换？</summary><div class="help-body">
-              <p>会。Canvas 从 2026 年 7 月起规定，学生自己生成的令牌最长 30 天，老师 90 天，有的学校更短。学校允许查的话，上面会写哪天到期，最后 ${EXPIRY_NOTICE} 天「今天」也会提醒。</p>
+              <p>会。Canvas 从 2026 年 7 月起规定，学生自己生成的令牌最长 30 天，有的学校更短。学校允许查的话，上面会写哪天到期，最后 ${EXPIRY_NOTICE} 天「今天」也会提醒。</p>
               <p>换的时候点上面的「换新令牌」，在 Canvas 里生成一个粘贴进来就行，这里的数据和设置都还在。</p></div></details>
             <details class="help-row"><summary>为什么网页版需要代理？</summary><div class="help-body">
               <p>Canvas 的 API 默认不允许别的网站直接读取（CORS 限制）。本地运行时由 <code>server/server.mjs</code> 转发；在线版由同源的 Cloudflare 代理转发。</p></div></details>
@@ -2710,10 +2710,13 @@
     paintBase();
   }, true);
 
-  /** 老师插的图片打不开：要登录 Canvas 才看得到的话，换成临时签名的地址再试一次 */
+  const retried = new WeakSet();
+
+  /** 老师插的图片打不开：要登录 Canvas 才看得到的话，换成临时签名的地址再试，一张只试一次 */
   async function retryImage(img) {
     const target = API.needsLogin(img.src) ? internalTarget(img.src, API.canvasOrigin()) : null;
-    if (!target || target.kind !== 'file') return;
+    if (!target || target.kind !== 'file' || retried.has(img)) return;
+    retried.add(img);
     const url = linkHref(await API.signedUrl(target.id).catch(() => ''));
     if (url) img.src = url;
   }

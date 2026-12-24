@@ -361,7 +361,7 @@
     return info;
   }
 
-  /** 现在用的令牌哪天到期（学生自己生成的，Canvas 规定最长 120 天，学校可能更短）。
+  /** 现在用的令牌哪天到期（学生自己生成的，Canvas 规定最长 30 天，学校可能更短）。
    *  返回 { known, at }：at 是 null 表示不会过期；known 为假表示问不到，或者认不出是哪一个 */
   async function tokenExpiry() {
     const own = config.token;
