@@ -93,6 +93,31 @@ test('200 却不是数据（登录页、Wi-Fi 认证页）：报错，不当成�
   await failsWith(API.testConnection(API.config), 'badresponse');
 });
 
+test('文件：下载地址自带钥匙就照用；没带的换成临时签名的，换不到再用原来的', async () => {
+  const site = 'https://canvas.example.edu';
+  const serveFile = (url, publicUrl) => serve(({ pathname }) => {
+    if (!pathname.endsWith('/public_url')) return json({ id: 7, url });
+    return publicUrl ? json({ public_url: publicUrl }) : notAuthorized();
+  });
+  const urlOf = async () => (await API.file(7)).url;
+
+  let calls = serveFile(`${site}/files/7/download?download_frd=1&verifier=abc`);
+  assert.equal(await urlOf(), `${site}/files/7/download?download_frd=1&verifier=abc`);
+  assert.equal(calls.length, 1, '带着钥匙的不用再问一次');
+
+  const bare = `${site}/files/7/download?download_frd=1`;
+  const cloud = 'https://inst-fs-iad-prod.inscloudgate.net/files/uuid/a%20b.pdf?token=x.y-z_1';
+  calls = serveFile(bare, cloud);
+  assert.equal(await urlOf(), `${cloud}&download=1`, '要下载，不要在当前页打开');
+  assert.deepEqual(calls, ['/api/v1/files/7', '/api/v1/files/7/public_url']);
+  serveFile(bare, 'https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Signature=1');
+  assert.equal(await urlOf(), 'https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Signature=1', '别的存储不能乱加参数，签名会对不上');
+  serveFile(bare, '');
+  assert.equal(await urlOf(), bare);
+  serveFile('https://elsewhere.example.com/a.pdf', 'https://should.not/be-used');
+  assert.equal(await urlOf(), 'https://elsewhere.example.com/a.pdf');
+});
+
 test('登录前试一次令牌：用的是新填的那一套，现在登录着的不动', async () => {
   const before = { ...API.config };
   const login = { baseUrl: 'https://other.example.edu', token: 'new', proxyUrl: 'https://proxy.example.com' };

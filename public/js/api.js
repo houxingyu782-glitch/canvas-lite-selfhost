@@ -352,7 +352,12 @@
   /** 文件信息。Canvas 说过要把下载地址里的钥匙去掉（2026 年改了几次日期，还没定），到时候换成临时签名的地址 */
   async function file(fileId) {
     const info = await getOne(`/api/v1/files/${fileId}`);
-    if (info && info.url && needsLogin(info.url)) info.url = (await signedUrl(fileId).catch(() => '')) || info.url;
+    if (info && info.url && needsLogin(info.url)) {
+      const url = await signedUrl(fileId).catch(() => '');
+      // Canvas 的文件服务器不加 download=1 就直接在浏览器里打开，PDF 会把应用这一页顶掉；签名不管这个参数
+      const inline = /^https:\/\/[^/]+\.inscloudgate\.net\/[^?]*\?/.test(url) && !/[?&]download=/.test(url);
+      info.url = (inline ? `${url}&download=1` : url) || info.url;
+    }
     return info;
   }
 
