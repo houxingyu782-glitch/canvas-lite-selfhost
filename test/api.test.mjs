@@ -35,6 +35,16 @@ beforeEach(() => {
   API.setConfig({ baseUrl: 'https://canvas.example.edu', token: 'fake', proxyUrl: '' });
 });
 
+test('学校地址：从浏览器地址栏整条复制过来的也行', () => {
+  const site = 'https://canvas.example.edu';
+  const same = [site, `${site}/`, 'canvas.example.edu', ' Canvas.Example.EDU ', `${site}/?login_success=1`, `${site}/profile/settings`,
+    `${site}/courses/123/assignments/4?module_item_id=5#top`, 'canvas.example.edu/login/canvas', 'canvas。example。edu'];
+  assert.deepEqual(same.map(API.normalizeBaseUrl), same.map(() => site));
+  assert.equal(API.normalizeBaseUrl('http://127.0.0.1:9911/x'), 'http://127.0.0.1:9911');
+  assert.equal(API.normalizeBaseUrl(''), '');
+  assert.equal(API.normalizeBaseUrl('不是 网址'), 'https://不是 网址', '看不懂的原样留着，由登录页提示');
+});
+
 test('令牌失效：报 auth', async () => {
   serve(() => json({ errors: [{ message: 'Invalid access token.' }] }, { status: 401 }));
   await failsWith(API.todo(), 'auth');

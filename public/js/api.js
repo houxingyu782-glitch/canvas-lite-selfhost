@@ -28,14 +28,16 @@
 
   /* ---------------- 地址与登录信息 ---------------- */
 
+  /** 只留「https://学校域名」：地址多半是从浏览器地址栏整条复制的，后面带着路径和参数 */
   function normalizeBaseUrl(input) {
     let value = String(input || '').trim();
     if (!value) return '';
-    if (!/^https?:\/\//i.test(value)) value = 'https://' + value;
-    value = value.replace(/\/+$/, '');
-    // 去掉用户从浏览器地址栏复制进来的路径
-    value = value.replace(/\/(login|dashboard|calendar|grades|courses|assignments|files|pages|modules|conversations)(\/.*)?$/i, '');
-    return value;
+    if (!/^[a-z]+:\/\//i.test(value)) value = 'https://' + value;
+    try {
+      return new URL(value).origin;
+    } catch (e) {
+      return value; // 不像网址，原样留着，登录页会提示
+    }
   }
 
   function normalizeProxyUrl(input) {
