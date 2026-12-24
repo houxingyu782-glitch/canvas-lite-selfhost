@@ -7,10 +7,10 @@
  *   - maskable-512：安卓自适应图标，背景铺满，图形缩进 80% 安全区
  *   - apple-touch-icon：iOS 主屏幕，背景铺满（iOS 会把透明圆角填成黑色）
  */
-import { chromium } from 'playwright';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { launchChromium } from './browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.resolve(__dirname, '..', 'public', 'icons');
@@ -24,7 +24,7 @@ function fullBleed(scale) {
     .replace('<g filter="url(#sh)">', `<g filter="url(#sh)" transform="translate(256 256) scale(${scale}) translate(-256 -256)">`);
 }
 
-const browser = await chromium.launch({ args: ['--no-sandbox'] });
+const browser = await launchChromium();
 
 async function render(markup, size, file) {
   const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 });

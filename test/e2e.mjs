@@ -2,11 +2,11 @@
  * 端到端测试：真浏览器 + 假 Canvas + 本地代理
  * 用法：node test/e2e.mjs [--headed]
  */
-import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { launchChromium } from './browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -70,7 +70,7 @@ async function main() {
   const appUp = await waitFor(`${APP}/healthz`);
   if (!mockUp || !appUp) throw new Error('服务没有启动');
 
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await launchChromium({ headless: !process.argv.includes('--headed') });
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,

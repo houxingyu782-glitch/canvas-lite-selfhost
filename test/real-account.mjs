@@ -11,10 +11,10 @@
  * 登录页已经预填学校地址时（CANVAS_HOST 启动或 Pages 设了 CANVAS_ORIGIN）可以不传 CANVAS_BASE。
  * 用 APP_URL 可以换成别的地址，例如自己的 Pages 站点。
  */
-import { chromium } from 'playwright';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { launchChromium } from './browser.mjs';
 
 const APP = process.env.APP_URL || 'http://127.0.0.1:8787';
 const TOKEN = process.env.CANVAS_TOKEN || '';
@@ -42,7 +42,7 @@ async function go(page, hash) {
 
 async function main() {
   await fs.mkdir(SHOTS, { recursive: true });
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await launchChromium();
   const ctx = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
