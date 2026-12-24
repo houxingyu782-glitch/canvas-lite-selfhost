@@ -16,11 +16,7 @@
   <link rel="icon" href="icons/icon-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180">
   <link rel="stylesheet" href="css/style.css">
-  <script>
-    // 部署到 Cloudflare Pages 时，由 _worker.js 根据 CANVAS_ORIGIN 转发同源 /api 请求。
-    window.__CANVAS_LITE_SAME_ORIGIN__ = 1;
-  </script>
-  <!--LOCAL_SERVER-->
+  <script src="js/boot.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#app">跳到主要内容</a>
@@ -51,8 +47,12 @@
     <p style="padding:24px;font-family:system-ui,sans-serif">Canvas Lite 需要启用 JavaScript。</p>
   </noscript>
 
-  <script src="js/api.js" defer></script>
+  <script src="js/logic.js" defer></script>
   <script src="js/grades.js" defer></script>
+  <script src="js/api.js" defer></script>
+  <script src="js/store.js" defer></script>
+  <script src="js/richtext.js" defer></script>
+  <script src="js/dom.js" defer></script>
   <script src="js/app.js" defer></script>
 </body>
 </html>

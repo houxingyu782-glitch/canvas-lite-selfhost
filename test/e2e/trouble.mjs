@@ -1,0 +1,73 @@
+/** 出问题的时候：刷新失败、被限流、令牌被撤销、退出登录、同时开着两个标签页 */
+export async function trouble(t) {
+  const site = await t.serve();
+  const { mock } = site;
+  const context = await t.browser(site);
+  const page = await context.newPage();
+  const refresh = () => page.click('.page [data-action="refresh"]');
+  const dataKeys = () => page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('canvas-lite.data.')).length);
+
+  t.step('刷新失败');
+  await page.goto(`${site.app}/#/home`);
+  await page.waitForSelector('.page-today .agenda');
+  mock.failing = (path) => (/planner|todo/.test(path) ? 'server' : undefined);
+  await refresh();
+  t.ok(await t.appears(page, '.note-warn', 'Canvas 服务器出错了，显示的是'), '没刷新成功时写明显示的是什么时候的数据');
+  t.ok((await t.text(page, '.agenda')).includes('Problem Set 4'), '上次的数据还在');
+  mock.failing = () => undefined;
+  await page.click('.note-warn [data-action="retry"]');
+  t.ok(await t.becomes(page, () => !document.querySelector('.note-warn')), '重试成功后提示消失');
+
+  mock.failing = () => 'rate';
+  await refresh();
+  t.ok(await t.appears(page, '.note-warn', '限流'), '被限流时说清楚');
+  mock.failing = () => 'html';
+  await refresh();
+  t.ok(await t.appears(page, '.note-warn', '没能刷新'), '收到的是校园网登录页时不当成空数据');
+  t.ok(await page.locator('#setup-form').count() === 0, '这些情况都不会退出登录');
+
+  t.step('第一次打开就失败');
+  await page.goto(`${site.app}/#/course/101?tab=modules`);
+  t.ok(await t.appears(page, '#course-body .error-box', '收到的不是 Canvas 数据'), '没有旧数据时给出原因和重试按钮');
+  mock.failing = () => undefined;
+  await page.click('#course-body [data-action="retry"]');
+  t.ok(await t.appears(page, '#course-body .module', 'Week 10'), '重试后正常显示');
+
+  t.step('课程页取不到作业');
+  const fresh = await (await t.browser(site)).newPage();
+  mock.failing = (path) => (/planner|todo|assignments/.test(path) ? 'server' : undefined);
+  await fresh.goto(`${site.app}/#/courses`);
+  t.ok(await t.appears(fresh, '.course-tile', '作业没加载出来'), '卡片上照实说没加载出来，不会一直写「正在加载」');
+  mock.failing = () => undefined;
+  await fresh.click('.note-warn [data-action="retry"]');
+  t.ok(await t.appears(fresh, '.course-tile', 'Problem Set 4'), '重试后显示下一项作业');
+
+  t.step('令牌被撤销');
+  await page.goto(`${site.app}/#/course/101?tab=assignments`);
+  await page.waitForSelector('.assignment-row');
+  mock.token = 'another-token-abcdef0123456789';
+  await refresh();
+  t.ok(await t.appears(page, '#setup-form .note', '令牌已失效'), '回到登录页并说明原因');
+  t.ok((await page.inputValue('#f-base')) === site.base, '学校地址还在，只用重新粘贴令牌');
+  await page.fill('#f-token', mock.token);
+  await page.click('#setup-submit');
+  await page.waitForSelector('.assignment-row');
+  t.ok((await page.evaluate(() => location.hash)) === '#/course/101?tab=assignments', '重新登录后回到刚才那一页');
+
+  t.step('同时开着两个标签页');
+  const other = await context.newPage();
+  await other.goto(`${site.app}/#/home`);
+  await other.waitForSelector('#tabbar a[data-nav="feed"] .badge');
+  await page.goto(`${site.app}/#/feed`);
+  await page.click('[data-action="mark-all-read"]');
+  t.ok(await t.becomes(other, () => !document.querySelector('#tabbar a[data-nav="feed"] .badge')), '一边看过公告，另一边的未读角标也消失');
+  await page.goto(`${site.app}/#/me`);
+  await page.waitForSelector('.profile-card');
+  t.ok(await dataKeys() > 3, '数据存在本机');
+  await page.click('[data-action="logout"]');
+  await page.waitForSelector('#setup-form');
+  t.ok(await other.waitForSelector('#setup-form').then(() => true, () => false), '一边退出登录，另一边也跟着退出');
+  await other.waitForTimeout(300);
+  t.ok(await dataKeys() === 0, '本机的数据都删干净了');
+  t.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes(mock.token), '令牌也删掉了');
+}

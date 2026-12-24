@@ -99,3 +99,73 @@ test('nothing graded yet', () => {
   near(r.remaining, 100, '全部未评分');
   near(r.needed(50), 50, '剩余平均 50% 即可');
 });
+
+test('分组权重合计超过 100：不折算，多出来的就是加分（和 Canvas 一致）', () => {
+  // 作业 60% 得 8/10，考试 50% 得 90/100 → 0.8×60 + 0.9×50 = 93，不除以 110
+  const groups = (exam) => [
+    { id: 1, name: '作业', group_weight: 60, assignments: [a(1, 10, 8)] },
+    { id: 2, name: '考试', group_weight: 50, assignments: [a(2, 100, exam)] },
+  ];
+  let r = computeCourseGrade(groups(90), { weighted: true });
+  near(r.current, 93, '当前得分');
+  near(r.earned, 93, '已锁定');
+  near(r.totalWeight, 110, '合计 110');
+  near(r.lost, 17, '已扣 12 + 5');
+  // 考试还没评分：已评分的分组只有 60%，不到 100，按 60 折算 → 80%
+  r = computeCourseGrade(groups(null), { weighted: true });
+  near(r.current, 80, '只有作业出分时 = 80%');
+  near(r.remaining, 50, '还剩考试 50%');
+  near(r.needed(85), 74, '(85 - 48) / 50 = 74%');
+});
+
+test('去掉最低：丢掉后整组得分率最高的那个，不一定是百分比最低的', () => {
+  // 1/10（10%）、40/100（40%）、50/50（100%）
+  // 丢 10% 那个 → 90/150 = 60%；丢 40% 那个 → 51/60 = 85%。Canvas 取后者
+  const r = computeCourseGrade([{ id: 1, name: '小测', group_weight: 100, rules: { drop_lowest: 1 }, assignments: [a(1, 10, 1), a(2, 100, 40), a(3, 50, 50)] }], { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['graded', 'dropped', 'graded']);
+  near(r.current, 85, '51 / 60');
+});
+
+test('去掉最高：丢掉后整组得分率最低的那个', () => {
+  // 10/10、90/100、10/50：丢 90/100 → 20/60 = 33.3%，比丢 10/10（100/150 = 66.7%）更低
+  const r = computeCourseGrade([{ id: 1, name: '小测', group_weight: 100, rules: { drop_highest: 1 }, assignments: [a(1, 10, 10), a(2, 100, 90), a(3, 50, 10)] }], { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['graded', 'dropped', 'graded']);
+  near(r.current, 100 / 3, '20 / 60');
+});
+
+test('同时去最高和最低；数量不够时只去最低', () => {
+  const group = (rules) => [{ id: 1, name: '小测', group_weight: 100, rules, assignments: [a(1, 10, 5), a(2, 10, 8), a(3, 10, 9)] }];
+  let r = computeCourseGrade(group({ drop_lowest: 1, drop_highest: 1 }), { weighted: true });
+  near(r.current, 80, '5 和 9 都去掉，剩 8/10');
+  // 2 + 1 ≥ 3：Canvas 会忽略「去最高」，否则一个都不剩
+  r = computeCourseGrade(group({ drop_lowest: 2, drop_highest: 1 }), { weighted: true });
+  near(r.current, 90, '只剩 9/10');
+});
+
+test('「不可去掉」的作业之外，至少还要留一个', () => {
+  // 5/10 不可去掉；另外两个里最多去掉一个 → 留 9/10，(5 + 9) / 20 = 70%
+  const r = computeCourseGrade([{ id: 1, name: '小测', group_weight: 100, rules: { drop_lowest: 5, never_drop: ['1'] }, assignments: [a(1, 10, 5), a(2, 10, 8), a(3, 10, 9)] }], { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['graded', 'dropped', 'graded']);
+  near(r.current, 70, '14 / 20');
+});
+
+test('「不评分」类型的作业不计入', () => {
+  const r = computeCourseGrade([{ id: 1, name: '作业', group_weight: 100, assignments: [a(1, 10, 8), a(2, 10, null, { submission_types: ['not_graded'] })] }], { weighted: true });
+  assert.equal(r.groups[0].items[1].state, 'excluded');
+  near(r.remaining, 0, '没有剩余');
+});
+
+test('去分规则和逐个穷举的结果一致', () => {
+  // 固定种子的伪随机数据，和「把所有组合都算一遍」对照
+  let seed = 7;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const combos = (list, k) => (k === 0 ? [[]] : list.flatMap((x, i) => combos(list.slice(i + 1), k - 1).map((rest) => [x, ...rest])));
+  const ratio = (items) => items.reduce((s, x) => s + x[1], 0) / items.reduce((s, x) => s + x[0], 0);
+  for (let round = 0; round < 60; round += 1) {
+    const works = Array.from({ length: 4 + rand(5) }, () => { const possible = 5 + rand(96); return [possible, rand(possible + 1)]; });
+    const low = 1 + rand(works.length - 1);
+    const best = Math.max(...combos(works, works.length - low).map(ratio)) * 100;
+    const r = computeCourseGrade([{ id: 1, name: 'G', group_weight: 100, rules: { drop_lowest: low }, assignments: works.map(([p, s], i) => a(i + 1, p, s)) }], { weighted: true });
+    near(r.current, best, `第 ${round + 1} 组：${JSON.stringify(works)} 去掉 ${low} 个`);
+  }
+});

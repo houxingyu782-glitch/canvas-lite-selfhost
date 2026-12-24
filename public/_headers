@@ -1,0 +1,9 @@
+# 网页文件的响应头。Cloudflare Pages 自己会读这个文件，本地服务 server/server.mjs 也照着它加。
+# script-src 只认自己站里的文件：就算老师写的内容里混进了脚本，也跑不起来。
+# 图片和视频放开，因为课件会引用各种网站。
+# noindex：这是给自己用的站，不要被搜索引擎收录。
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src https: http:; connect-src 'self' https: http:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Robots-Tag: noindex

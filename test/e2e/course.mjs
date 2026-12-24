@@ -1,0 +1,153 @@
+/** 手机上看一门课：各个栏目、详情面板、站内链接、切换课程、搜索、设置 */
+const comesFirst = ([a, b]) => !!(document.querySelector(`#panel ${a}`).compareDocumentPosition(document.querySelector(`#panel ${b}`)) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+export async function course(t) {
+  const site = await t.serve();
+  const context = await t.browser(site);
+  const page = await context.newPage();
+  await page.goto(`${site.app}/#/course/101?tab=grades`);
+  await page.waitForSelector('.tabs a');
+
+  t.step('课程概览与作业');
+  await page.locator('.tabs a', { hasText: '概览' }).click();
+  await page.waitForURL('**/#/course/101');
+  await page.waitForSelector('.ov-stats');
+  t.ok(await t.appears(page, '#course-body .assignment-row', 'Problem Set 4') && await t.appears(page, '#course-body .ann-row', '周四的课改到线上'), '概览显示接下来和最新公告');
+  const edLink = page.locator('.tabs a[data-ed-link]');
+  t.ok(await edLink.waitFor({ timeout: 8000 }).then(() => true, () => false), '有 Ed Discussion 的课程显示「Ed 讨论」入口');
+  t.ok((await edLink.getAttribute('href') || '').endsWith('/courses/101/external_tools/501')
+    && (await edLink.getAttribute('target')) === '_blank', 'Ed 入口在新标签页打开 Canvas 里的工具');
+  t.ok((await page.$$eval('.tabs a', (els) => els.map((e) => e.textContent.trim()))).join('|').includes('模块|Ed 讨论'), 'Ed 入口紧挨在「模块」后面');
+  t.ok(await page.locator('#course-body .quick[data-ed-quick]').waitFor({ timeout: 8000 }).then(() => true, () => false), '概览「课程资料」里也有 Ed Discussion 卡片');
+  await t.shot(page, '07-course.png');
+  await page.locator('.tabs a', { hasText: '作业' }).click();
+  await page.waitForURL('**/#/course/101?tab=assignments');
+  await page.waitForSelector('.assignment-row');
+  t.ok(await page.locator('.assignment-row').count() === 5, '翻页拿全 5 个作业');
+  let body = await page.textContent('#course-body');
+  t.ok(body.includes('已截止') && body.includes('无截止时间'), '按截止时间分组');
+  t.ok(body.includes('缺交'), '显示缺交状态');
+  await page.locator('.filter', { hasText: '待完成' }).click();
+  await page.waitForURL('**/#/course/101?tab=assignments&filter=todo');
+  t.ok(await page.locator('.assignment-row').count() === 3, '「待完成」筛选');
+  await page.locator('.filter', { hasText: '全部' }).click();
+  await page.waitForURL('**/#/course/101?tab=assignments');
+
+  t.step('详情面板：作业');
+  await page.evaluate(() => window.scrollTo(0, 400));
+  const scrollBefore = await page.evaluate(() => window.scrollY);
+  await page.locator('.assignment-row', { hasText: 'Reading Response' }).click();
+  await page.waitForSelector('#panel:not([hidden]) .detail-desc');
+  t.ok((await page.textContent('#panel .detail-desc')).includes('300 字'), '作业说明在面板中显示');
+  t.ok((await page.textContent('#panel .facts')).includes('18'), '显示得分');
+  // 先用作业列表里已有的画，评分和评语要等详情取回来
+  await t.appears(page, '#panel .rubric-list', '命名规范');
+  const rubricText = (await page.textContent('#panel .rubric-list')).replace(/\s+/g, ' ');
+  t.ok(rubricText.includes('核心观点提炼') && rubricText.includes('8 / 10') && rubricText.includes('命名规范'), '显示评分细则每项得分与评语');
+  const commentText = (await page.textContent('#panel .comment-list')).replace(/\s+/g, ' ');
+  t.ok(commentText.includes('TA Grace') && commentText.includes('函数短小原则'), '显示老师评语');
+  t.ok(await page.evaluate(comesFirst, ['.rubric-list', '.detail-desc']), '评过分的作业，先看反馈再看要求');
+  await t.shot(page, '08-assignment.png', false);
+  await page.click('#panel [data-action="panel-back"]');
+  await page.waitForURL('**/#/course/101?tab=assignments');
+  t.ok(await page.locator('.assignment-row').count() === 5, '关闭面板后列表还在');
+  t.ok(Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore) < 5, '关闭面板后保持滚动位置');
+
+  t.step('模块、页面与站内链接');
+  await page.locator('.tabs a', { hasText: '模块' }).click();
+  await page.waitForSelector('.module');
+  t.ok((await page.textContent('#course-body')).includes('Week 10'), '模块列表正常');
+  await t.shot(page, '09-modules.png');
+  const [file] = await Promise.all([page.waitForEvent('download'), page.locator('.module-item', { hasText: '讲义 PDF' }).click()]);
+  t.ok(file.suggestedFilename() === 'lecture10.pdf', '点文件直接下载，不用跳到 Canvas');
+  await page.click('.module-item[href*="/a/5001"]');
+  await page.waitForSelector('#panel:not([hidden]) h1');
+  t.ok((await page.textContent('#panel h1')).includes('Problem Set 4'), '模块里的作业在面板打开');
+  await page.click('#panel [data-action="panel-back"]');
+  await page.waitForURL('**/#/course/101?tab=modules');
+  await page.click('a.module-item[href*="/page/recursion"]');
+  await page.waitForSelector('#panel:not([hidden]) .detail-desc');
+  t.ok((await page.textContent('#panel .detail-desc')).includes('递归本质上是函数调用栈'), '课程页面在面板打开');
+  const imgSrc = await page.$eval('#panel .detail-desc img', (img) => img.getAttribute('src')).catch(() => '');
+  t.ok(/^https?:\/\//.test(imgSrc), '页面相对图片补全为绝对地址');
+  t.ok(await page.locator('#panel .detail-desc img.equation').count() === 1, 'Canvas 的公式图认得出来（深色模式要反色）');
+  await page.click('#panel .detail-desc a[data-internal]');
+  await page.waitForURL('**/#/course/101/page/linked-page');
+  await page.locator('#panel .detail-desc', { hasText: '这是被链接的页面' }).waitFor();
+  t.ok(true, '页面内链接站内打开');
+  await page.click('#panel [data-action="panel-back"]');
+  await page.waitForURL('**/#/course/101/page/recursion?from=modules');
+  await page.locator('#panel .detail-desc', { hasText: '递归本质上是函数调用栈' }).waitFor();
+  t.ok(true, '返回键回到被链接前页面');
+
+  t.step('课程主页与模块深链接');
+  await page.goto(`${site.app}/#/course/101/front`);
+  await page.waitForSelector('#panel:not([hidden]) .detail-desc');
+  t.ok((await page.textContent('#panel .detail-desc')).includes('课程说明'), '直接打开课程主页');
+  t.ok(await page.locator('.course-head').count() === 1, '冷启动详情时底下垫着课程页');
+  await page.click('#panel .detail-desc a[data-module="301"]');
+  await page.waitForURL('**/#/course/101?tab=modules&module=301');
+  await page.waitForSelector('#module-301.module-focus');
+  t.ok(await page.locator('#module-301').evaluate((el) => el.open), '目标模块自动展开');
+  t.ok(await page.locator('#panel').isHidden(), '跳到课程栏目时关闭面板');
+
+  t.step('手机切换课程');
+  await page.locator('.tabs a', { hasText: '公告' }).click();
+  await page.waitForURL('**/#/course/101?tab=announcements');
+  await page.click('[data-action="switch-course"]');
+  await page.waitForSelector('#sheet:not([hidden]) .sheet-list');
+  t.ok((await page.getAttribute('#sheet a[aria-current="true"]', 'data-course')) === '101', '弹层标出当前课程');
+  await page.keyboard.press('Escape');
+  t.ok(await page.locator('#sheet').isHidden(), 'Escape 关闭弹层');
+  await page.click('[data-action="switch-course"]');
+  await page.locator('#sheet a[data-course="102"]').click();
+  await page.waitForURL('**/#/course/102?tab=announcements');
+  t.ok(await page.locator('#course-body .ann-row', { hasText: 'Homework 8 截止时间提醒' }).waitFor({ timeout: 8000 }).then(() => true, () => false), '切课后保留当前栏目');
+  t.ok(await page.locator('#sheet').isHidden(), '切课后弹层收起');
+  await page.waitForTimeout(300);
+  t.ok(await page.locator('.tabs a[data-ed-link]').count() === 0, '没有 Ed（或 Ed 被隐藏）的课程不显示入口');
+
+  t.step('搜索');
+  await page.goto(`${site.app}/#/home`);
+  await page.waitForSelector('.page-today .agenda');
+  await page.click('.page-header [data-action="search"]');
+  await page.waitForSelector('#palette:not([hidden]) #palette-input');
+  await page.fill('#palette-input', 'recursion');
+  await page.waitForSelector('.pr-item');
+  t.ok((await page.textContent('#palette-results')).includes('Problem Set 4: Recursion'), '搜到作业');
+  t.ok((await page.textContent('#palette-results')).includes('补充阅读'), '搜到模块里的页面');
+  await t.shot(page, '10-search.png', false);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#panel:not([hidden]) h1');
+  t.ok(await page.locator('#palette').isHidden(), '回车打开结果并关闭搜索');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('panel').hidden);
+
+  t.step('设置 / 深色模式');
+  await page.goto(`${site.app}/#/me`);
+  await page.waitForSelector('.profile-card');
+  body = await page.textContent('#app');
+  t.ok(body.includes('alex.chen@example.edu'), '显示账号信息');
+  t.ok(body.includes('本机代理'), '显示本地代理连接方式');
+  t.ok(body.includes('feeds/calendars/user_demo1234.ics'), '设置页显示日历订阅地址');
+  const webcalHref = await page.getAttribute('a[href^="webcal://"]', 'href');
+  t.ok(webcalHref === 'webcal://canvas.example.edu/feeds/calendars/user_demo1234.ics', '日历订阅链接转成 webcal 可点击');
+  await page.click('[data-action="copy-ics"]');
+  t.ok(await t.appears(page, '.toast.show', '订阅链接'), '复制订阅链接后有提示');
+  await page.click('[data-action="theme"][data-value="dark"]');
+  t.ok((await page.getAttribute('html', 'data-theme')) === 'dark', '切换到深色模式');
+  await page.goto(`${site.app}/#/home`);
+  await page.waitForSelector('.page-today .agenda');
+  t.ok((await page.getAttribute('html', 'data-theme')) === 'dark', '刷新后保持主题');
+  await t.shot(page, '11-today-dark.png');
+  await page.goto(`${site.app}/#/me`);
+  await page.click('[data-action="theme"][data-value="light"]');
+
+  t.step('旧链接兼容');
+  await page.goto(`${site.app}/#/todo`);
+  await page.waitForURL('**/#/home');
+  t.ok(true, '#/todo 跳到今天');
+  await page.goto(`${site.app}/#/courses?tab=grades`);
+  await page.waitForURL('**/#/grades');
+  t.ok(true, '#/courses?tab=grades 跳到成绩');
+}
