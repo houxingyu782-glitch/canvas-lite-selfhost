@@ -564,12 +564,10 @@
 
   global.CanvasLogic = {
     DAY,
-    HOUR,
     present,
     parseDate,
     timeOf,
     addDays,
-    startOfDay,
     dayDiff,
     dayKey,
     isoDay,
@@ -585,7 +583,6 @@
     greeting,
     submissionState,
     gradeLabel,
-    tracksSubmission,
     assignmentStatus,
     isQuiz,
     splitCourseTitle,

@@ -1,4 +1,4 @@
-/** 发版前最容易忘的几件事：版本号没改齐、改了文件没盖章、新文件没放进离线清单 */
+/** 发版前最容易忘的几件事：版本号没改齐、改了文件没盖章、新文件没放进离线清单、样式在手机上的老毛病 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,4 +36,10 @@ test('首页用到的文件都在离线清单里，清单里的文件都存在',
 
 test('首页没有内联脚本（安全策略不让跑，写了也没用）', () => {
   assert.doesNotMatch(index, /<script(?![^>]*\bsrc=)[^>]*>|\son\w+=/i);
+});
+
+test('悬停样式只给有鼠标的设备：手机上点过之后 :hover 会一直粘在那里', () => {
+  const css = fs.readFileSync(path.join(PUBLIC, 'css/style.css'), 'utf8').replace(/\/\*[^]*?\*\//g, '');
+  const loose = css.split('\n').filter((line) => line.includes(':hover') && !line.startsWith('@media (hover: hover) {'));
+  assert.deepEqual(loose, [], '写成一行：@media (hover: hover) { .x:hover { … } }；手指按住的样式加在 @media (hover: none) 那一段');
 });

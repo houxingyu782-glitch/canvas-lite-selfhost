@@ -632,8 +632,9 @@
       sessionStorage.setItem(MODULES_KEY, JSON.stringify(Array.from(openModules).slice(-200)));
     } catch (e) { /* 忽略 */ }
   });
-  // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去
-  ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
+  // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去。
+  // touchstart 还有一个用处：iPhone 的 Safari 要有人听它，按住时的 :active 样式才会生效
+  ['wheel', 'touchstart', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
     state.touched = true;
     want.page = 0;
     want.panel = 0;
