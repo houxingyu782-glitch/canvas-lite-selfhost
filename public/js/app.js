@@ -1217,7 +1217,7 @@
     else if (item.state && (item.done || item.state.redo)) status = chip(item.state.tone, item.state.label);
     else if (item.overdue) status = chip('danger', '逾期');
     else if (item.closed) status = chip('muted', '已截止');
-    else if (item.due.soon) status = chip('danger', '24 小时内');
+    else if (item.actionable && item.due.soon) status = chip('danger', '24 小时内');
 
     const outside = item.external ? canvasHref(item.external) : '';
     const inside = item.href || routeFor(internalTarget(outside, API.canvasOrigin()));

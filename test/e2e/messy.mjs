@@ -19,6 +19,7 @@ export async function messy(t) {
   t.ok((await page.textContent('.stat-danger b')).trim() === '1', '逾期只数真正缺交的那 1 项');
   t.ok((await t.text(page, '#agenda-closed')).includes('Weekly Problems 5'), '外部工具交的作业过了时间只写「已截止」');
   t.ok((await t.text(page, '.agenda-row:has-text("停课复习周") .ar-time')) === '全天', '全天的日程不写 00:00');
+  t.ok(await page.locator('.agenda-row', { hasText: 'Tutorial' }).locator('.chip').count() === 0, '上课这类日程不标「24 小时内」，那是给要交的东西用的');
   t.ok(await page.locator('div.agenda-row', { hasText: '还图书馆的书' }).count() === 1, '自己写的备忘不带链接（Canvas 给的是接口地址）');
   t.ok(await t.appears(page, '.today-side .mini-row', '实验室搬到 3 楼'), '有一门课不让看公告，不影响别的课');
   t.ok(await t.appears(page, '.page-header .avatar-fallback', 'S'), '头像取不到时用名字的首字母');
