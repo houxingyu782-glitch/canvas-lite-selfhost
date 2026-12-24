@@ -25,7 +25,7 @@
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.5.0';
+  const VERSION = '2.5.1';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
