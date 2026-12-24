@@ -61,10 +61,8 @@
     return setConfig(config);
   }
 
-  /** save: false —— 只在这一页生效，不写到本机（登录时令牌还没验证过） */
-  function setConfig(patch, { save = true } = {}) {
+  function setConfig(patch) {
     Object.assign(config, patch);
-    if (!save) return config;
     try {
       global.localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
     } catch (e) {
@@ -94,7 +92,7 @@
     return originMemo.origin;
   }
 
-  function buildUrl(path, query) {
+  function buildUrl(path, query, { proxyUrl } = config) {
     const clean = path.startsWith('/') ? path : '/' + path;
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query || {})) {
@@ -104,7 +102,7 @@
     }
     const qs = params.toString();
     // 本地服务和 Cloudflare Pages 都自带同源代理，写相对地址就行；另外填了代理地址的走那边
-    return config.proxyUrl + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
+    return proxyUrl + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
   }
 
   /* ---------------- 发请求 ---------------- */
@@ -130,9 +128,9 @@
   }
 
   /** 发一次请求，返回 { status, ok, headers, text }；连不上、超时、被取消都抛 ApiError */
-  async function send(url) {
-    const headers = { Authorization: `Bearer ${config.token}`, Accept: 'application/json' };
-    if (!config.proxyUrl) headers['X-Canvas-Host'] = config.baseUrl;
+  async function send(url, { baseUrl, token, proxyUrl } = config) {
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+    if (!proxyUrl) headers['X-Canvas-Host'] = baseUrl;
 
     const { signal } = session;
     const controller = new AbortController();
@@ -159,15 +157,15 @@
   const offline = () => !!global.navigator && global.navigator.onLine === false;
 
   /** 连接断了、网关临时出错，马上再试一次多半就好；超时、限流和明确的拒绝不重试 */
-  async function sendWithRetry(url) {
+  async function sendWithRetry(url, login) {
     try {
-      const res = await send(url);
+      const res = await send(url, login);
       if (res.status !== 502 && res.status !== 504) return res;
     } catch (err) {
       if (err.kind !== 'network' || err.detail === 'timeout' || offline()) throw err;
     }
     await new Promise((resolve) => { setTimeout(resolve, RETRY_DELAY); });
-    return send(url);
+    return send(url, login);
   }
 
   function parseJson(text) {
@@ -241,10 +239,11 @@
     return null;
   }
 
-  async function request(path, query) {
+  /** login：用哪一套地址和令牌，一般就是现在登录着的 */
+  async function request(path, query, login = config) {
     // 退出登录后，翻页翻到一半的请求到这里就停
-    if (!config.token) throw new ApiError('请求已取消', { kind: 'aborted' });
-    const res = await sendWithRetry(buildUrl(path, query));
+    if (!login.token) throw new ApiError('请求已取消', { kind: 'aborted' });
+    const res = await sendWithRetry(buildUrl(path, query, login), login);
 
     const remaining = Number.parseFloat(res.headers.get('X-Rate-Limit-Remaining'));
     if (Number.isFinite(remaining)) rate.remaining = remaining;
@@ -376,12 +375,13 @@
     return dates.size === 1 ? { known: true, at: Array.from(dates)[0] } : { known: false };
   }
 
-  /** 登录时验证令牌。地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
-  async function testConnection() {
+  /** 登录前拿这一套地址和令牌试一次，现在登录着的不受影响。
+   *  地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
+  async function testConnection(login) {
     const wrongAddress = () => new ApiError('在这个地址没有找到 Canvas，请检查学校 Canvas 地址。', { kind: 'badresponse' });
-    const profile = await getOne(PROFILE_PATH).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
-    if (!profile || typeof profile !== 'object' || profile.id == null) throw wrongAddress();
-    return profile;
+    const { data } = await request(PROFILE_PATH, undefined, login).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
+    if (!data || typeof data !== 'object' || data.id == null) throw wrongAddress();
+    return data;
   }
 
   /** 这个站点配的是哪所学校（两个代理都会回答），登录页拿来预填。问不到就返回空，让用户自己填 */

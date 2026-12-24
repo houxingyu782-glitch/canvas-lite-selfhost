@@ -90,9 +90,25 @@ test('200 却不是数据（登录页、Wi-Fi 认证页）：报错，不当成�
   serve(() => json({ message: '不是列表' }));
   await failsWith(API.todo(), 'badresponse');
   serve(() => json({ hello: 'world' }));
-  await failsWith(API.testConnection(), 'badresponse');
-  serve(() => json({ id: 42, name: 'Alex' }));
-  assert.equal((await API.testConnection()).id, 42);
+  await failsWith(API.testConnection(API.config), 'badresponse');
+});
+
+test('登录前试一次令牌：用的是新填的那一套，现在登录着的不动', async () => {
+  const before = { ...API.config };
+  const login = { baseUrl: 'https://other.example.edu', token: 'new', proxyUrl: 'https://proxy.example.com' };
+  const seen = [];
+  serve((url, n, { headers }) => { seen.push([url.origin, headers.Authorization, headers['X-Canvas-Host']]); return json({ id: 42 }); });
+  assert.equal((await API.testConnection(login)).id, 42);
+  assert.equal((await API.testConnection({ ...login, proxyUrl: '' })).id, 42);
+  await API.todo().catch(() => {});
+  assert.deepEqual(seen, [
+    ['https://proxy.example.com', 'Bearer new', undefined],
+    ['https://site.example.com', 'Bearer new', 'https://other.example.edu'],
+    ['https://site.example.com', 'Bearer fake', 'https://canvas.example.edu'],
+  ]);
+  serve(() => json({ errors: [{ message: 'Invalid access token.' }] }, { status: 401 }));
+  await failsWith(API.testConnection(login), 'auth');
+  assert.deepEqual(API.config, before);
 });
 
 test('报错换成人话；代理自己的中文提示原样保留', async () => {

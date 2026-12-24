@@ -596,11 +596,13 @@
     state.renderedUrl = location.href;
     closeOverlays();
 
-    if (!API.isConfigured() && route.path !== '/setup') {
-      if (!state.returnTo) state.returnTo = route.hash;
+    const setup = route.path === '/setup';
+    const renew = setup && route.query.has('renew'); // 登录着的时候来换令牌
+    if (!API.isConfigured() && (!setup || renew)) {
+      if (!setup && !state.returnTo) state.returnTo = route.hash;
       return void go('#/setup', { replace: true, reset: true });
     }
-    if (API.isConfigured() && route.path === '/setup' && !route.query.has('renew')) return void go('#/home', { replace: true, reset: true });
+    if (API.isConfigured() && setup && !renew) return void go('#/home', { replace: true, reset: true });
     for (const [re, to] of LEGACY) {
       const target = re.test(route.path) && to(route.query);
       if (target) return void go(target, { replace: true });
@@ -974,8 +976,8 @@
     history.replaceState(history.state, '', location.pathname + location.hash.split('?')[0]);
   }
 
-  function setupView({ query }) {
-    const renewing = API.isConfigured() && query.has('renew'); // 令牌快到期，趁旧的还能用换一个
+  function setupView() {
+    const renewing = API.isConfigured(); // 登录着还能看到这一页，就是来换令牌的
     const { base: linkBase = '', proxy: linkProxy = '' } = state.prefill || {};
     const prefillBase = linkBase || config.baseUrl;
     const prefillProxy = linkProxy || config.proxyUrl;
@@ -1023,7 +1025,7 @@
             </details>
             <div class="form-error" id="setup-error" role="alert" hidden></div>
             <button class="btn btn-primary btn-block" type="submit" id="setup-submit">${renewing ? '换上' : '连接 Canvas'}</button>
-            ${renewing ? '<a class="link-btn setup-cancel" href="#/me">先不换</a>' : ''}
+            ${renewing ? '<button class="link-btn setup-cancel" type="button" data-action="back" data-fallback="#/me">先不换</button>' : ''}
           </form>
 
           <details class="card help-card">
@@ -1078,23 +1080,25 @@
     submit.disabled = true;
     const label = submit.textContent;
     submit.innerHTML = '<span class="spinner"></span> 正在验证…';
-    const { baseUrl, token: oldToken, proxyUrl } = config;
-    API.setConfig({ baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) }, { save: false });
+    const login = { baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) };
     try {
-      const profile = await API.testConnection();
-      API.setConfig({}); // 能用，这才存到本机
+      const profile = await API.testConnection(login);
+      // 能用，这才换上。还是同一个人的话，上次的数据接着用；换了人就全部清掉
+      const renewing = API.isConfigured();
+      const samePerson = address === config.baseUrl && (store.peek('profile') || {}).id === profile.id;
       const target = state.returnTo || '#/home';
-      // 同一个人换令牌，上次的数据接着用；换了人就全部清掉
-      if (address === baseUrl && (store.peek('profile') || {}).id === profile.id) store.reset();
+      API.cancelAll();
+      API.setConfig(login);
+      if (samePerson) store.reset();
       else store.clear();
       store.put('profile', profile);
-      store.put('expiry', { known: false }); // 旧令牌的到期日不算数了
+      store.put('expiry', { known: false }); // 上一个令牌的到期日不算数了
       store.refresh([DATA.expiry]);
       Object.assign(state, { prefill: null, setupNotice: '', returnTo: null, feedIds: null });
-      toast(`欢迎，${fullName(profile)}`, 'ok');
-      go(target, { replace: true, reset: true });
+      toast(renewing ? '新令牌换上了' : `欢迎，${fullName(profile)}`, 'ok');
+      if (renewing) goBack();
+      else go(target, { replace: true, reset: true });
     } catch (err) {
-      API.setConfig({ baseUrl, token: oldToken, proxyUrl }, { save: false });
       fail(err.message || '连接失败，请检查地址和令牌。', tokenInput);
       submit.disabled = false;
       submit.textContent = label;
@@ -2549,6 +2553,13 @@
 
   /* ============================ 全局事件 ============================ */
 
+  /** 回到来的那一页；直接打开的没有来处，就去 fallback */
+  function goBack(fallback = '#/home') {
+    const from = history.state && history.state.canvasLiteFrom;
+    if (from && !isDetailHash(from)) history.back();
+    else go(fallback, { replace: true });
+  }
+
   function panelBack() {
     if (history.state && history.state.canvasLiteFrom) history.back();
     else go(base.hash || '#/home', { replace: true });
@@ -2567,11 +2578,7 @@
 
   /** 点击 data-action 元素时做什么；参数是被点的元素 */
   const ACTIONS = {
-    back(el) {
-      const from = history.state && history.state.canvasLiteFrom;
-      if (from && !isDetailHash(from)) history.back();
-      else go(el.dataset.fallback || '#/home', { replace: true });
-    },
+    back: (el) => goBack(el.dataset.fallback),
     'panel-back': panelBack,
     'panel-close': panelClose,
     refresh: (el) => refreshArea(panel.contains(el) ? detail : base),
