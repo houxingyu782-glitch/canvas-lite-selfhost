@@ -80,12 +80,16 @@
     return !!(config.baseUrl && config.token);
   }
 
+  // 每一行链接都要用到，记住算好的，不用每次重新解析地址
+  let originMemo = { base: '', origin: '' };
   function canvasOrigin() {
-    try {
-      return new URL(config.baseUrl).origin;
-    } catch (e) {
-      return '';
+    const base = config.baseUrl;
+    if (originMemo.base !== base) {
+      let origin = '';
+      try { origin = new URL(base).origin; } catch (e) { /* 地址还没填，或者填错了 */ }
+      originMemo = { base, origin };
     }
+    return originMemo.origin;
   }
 
   function buildUrl(path, query) {

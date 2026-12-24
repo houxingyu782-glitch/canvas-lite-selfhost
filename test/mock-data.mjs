@@ -389,7 +389,7 @@ export function messyData() {
     },
     courses: [
       course(201, 'AMME2262 AMME9262 Introduction to Thermal Engineering', 'AMME2262_SEM2', student(84.96, null)),
-      course(202, 'COMP2123 Data Structures', 'COMP2123', student(null, 'HD')),
+      course(202, 'COMP2123 Data Structures', 'COMP2123', student(null, 'High Distinction')),
       { id: 203, access_restricted_by_date: true },
       { ...course(204, 'Student Hub', 'HUB'), term: { id: 1, name: 'Default Term' }, enrollments: [{ type: 'student', role: 'StudentEnrollment' }] },
     ],

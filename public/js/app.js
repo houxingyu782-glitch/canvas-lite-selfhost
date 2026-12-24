@@ -1248,6 +1248,13 @@
   /** 课程成绩写成文字。有的课只给等级（A、HD），不给百分数 */
   const gradeText = (grade) => (grade.score != null ? formatScore(grade.score) : grade.grade || '');
 
+  /** 显眼处的成绩：分数后面带 %；只有等级的写等级，名字长的（High Distinction）字小一点 */
+  function gradeHtml(grade, unit = '<small>%</small>') {
+    const text = esc(gradeText(grade));
+    if (grade.score != null) return text + unit;
+    return text.length > 4 ? `<span class="grade-word">${text}</span>` : text;
+  }
+
   function miniCourse(course, pending) {
     const grade = courseGrade(course);
     const open = pending.filter((i) => String(i.courseId) === String(course.id)).length;
@@ -1305,7 +1312,7 @@
       <span class="ct-top">
         <span class="ct-code">${esc(courseCode(course) || '课程')}</span>
         ${course.is_favorite ? '<span class="ct-star" role="img" aria-label="已收藏" title="已收藏">★</span>' : ''}
-        <span class="ct-grade">${grade.score != null ? `${esc(formatScore(grade.score))}<small>%${grade.grade ? ' · ' + esc(grade.grade) : ''}</small>` : esc(grade.grade || '') || '<small>暂无成绩</small>'}</span>
+        <span class="ct-grade">${gradeHtml(grade, `<small>%${grade.grade ? ' · ' + esc(grade.grade) : ''}</small>`) || '<small>暂无成绩</small>'}</span>
       </span>
       <span class="ct-name">${esc(title.name)}</span>
       <span class="ct-meta">${esc((course.term && course.term.name) || '')}</span>
@@ -1354,7 +1361,7 @@
               <p class="ch-meta">${esc((course.term && course.term.name) || '')}</p>
             </div>
             ${gradeText(grade) ? `<a class="ch-grade" href="${tabHref(course.id, 'grades')}" data-replace-route>
-              <b>${esc(gradeText(grade))}${grade.score != null ? '<small>%</small>' : ''}</b><span>当前成绩${grade.score != null && grade.grade ? ' · ' + esc(grade.grade) : ''}</span></a>` : ''}
+              <b>${gradeHtml(grade)}</b><span>当前成绩${grade.score != null && grade.grade ? ' · ' + esc(grade.grade) : ''}</span></a>` : ''}
           </div>
           <nav class="tabs" aria-label="课程栏目">
             ${COURSE_TABS.map(([key, label]) => `<a data-replace-route class="${tab === key ? 'on' : ''}" ${tab === key ? 'aria-current="page"' : ''} href="${tabHref(course.id, key)}">${label}</a>${key === 'modules' && ed ? edLinkHtml(ed) : ''}`).join('')}
@@ -1404,7 +1411,7 @@
         <div class="ov-stats">
           ${linkStat('待完成', n(todo), 'accent', `${tabHref(course.id, 'assignments')}&filter=todo`)}
           ${linkStat('逾期 / 缺交', n(overdue), 'danger', `${tabHref(course.id, 'assignments')}&filter=todo`)}
-          ${linkStat('当前成绩', esc(gradeText(grade)) || null, 'ok', tabHref(course.id, 'grades'))}
+          ${linkStat('当前成绩', gradeHtml(grade, '') || null, 'ok', tabHref(course.id, 'grades'))}
           ${linkStat('已出分', n(graded), 'info', tabHref(course.id, 'grades'))}
         </div>
 
@@ -1475,6 +1482,12 @@
       ${assignments.truncated ? '<p class="empty-inline">作业较多，只显示了前一部分</p>' : ''}`;
   }
 
+  /** 满分是 0 的作业（只看是否通过、加分题）：写等级或者「+5 分」，写成「5 / 0」看不懂 */
+  function zeroPointScore(a) {
+    const { score } = a.submission || {};
+    return gradeLabel(a) || (score > 0 ? `+${formatScore(score)} 分` : '');
+  }
+
   function assignmentRow(a, course, from) {
     const st = assignmentStatus(a);
     const due = dueMeta(a.due_at, { done: st.done, neutral: st.closed });
@@ -1488,7 +1501,7 @@
       </span>
       ${st.done && sub.score != null && a.points_possible > 0
         ? `<span class="row-score">${esc(formatScore(sub.score))}<small>/${esc(formatScore(a.points_possible))}</small></span>`
-        : chip(st.tone, (st.done && gradeLabel(a)) || st.label)}
+        : chip(st.tone, (st.done && zeroPointScore(a)) || st.label)}
     </a>`;
   }
 
@@ -1632,7 +1645,7 @@
     const canvas = courseGrade(course);
     const counting = r.groups.some((g) => g.items.some((x) => x.state === 'graded' || x.state === 'pending'));
     if (!counting) {
-      return `${gradeText(canvas) ? `<div class="grade-hero card"><div><p class="muted">Canvas 当前成绩</p><p class="big-score">${esc(gradeText(canvas))}${canvas.score != null ? '<small>%</small>' : ''}</p></div></div>` : ''}
+      return `${gradeText(canvas) ? `<div class="grade-hero card"><div><p class="muted">Canvas 当前成绩</p><p class="big-score">${gradeHtml(canvas)}</p></div></div>` : ''}
         ${emptyState('chart', '这门课还没有计分的作业', '老师发布带分值的作业后，这里会算出每项占比')}`;
     }
     const differs = canvas.score != null && r.current != null && Math.abs(canvas.score - r.current) >= 0.1;
@@ -1699,7 +1712,7 @@
                 ${st ? chip(st[0], st[1]) : ''}
               </span>
             </span>
-            <span class="gr-num">${x.score != null
+            <span class="gr-num">${x.possible <= 0 ? `<b>${esc(zeroPointScore(x.raw))}</b>` : x.score != null
               ? `<b>${esc(formatScore(x.score))}</b><small>/ ${esc(formatScore(x.possible))}</small>${x.pct != null ? `<em>${esc(fmtPct(x.pct))}%</em>` : ''}`
               : `<small>满分 ${esc(formatScore(x.possible))}</small>`}</span>
           </a>`;
@@ -1712,12 +1725,12 @@
 
   function gradeListHtml(assignments, course) {
     const list = assignments.filter((a) => a.submission && (a.submission.score != null || a.submission.grade != null))
-      .sort((a, b) => new Date(b.submission.graded_at || b.due_at || 0) - new Date(a.submission.graded_at || a.due_at || 0));
+      .sort((a, b) => timeOf(b.submission.graded_at || b.due_at) - timeOf(a.submission.graded_at || a.due_at));
     const grade = courseGrade(course);
     const pcts = list.filter((a) => a.points_possible > 0 && a.submission.score != null).map((a) => (a.submission.score / a.points_possible) * 100);
     const avg = pcts.length ? pcts.reduce((s, x) => s + x, 0) / pcts.length : null;
     const summary = `<div class="grade-hero card">
-      <div><p class="muted">当前成绩</p><p class="big-score">${esc(gradeText(grade) || '—')}${grade.score != null ? '<small>%</small>' : ''}</p>${grade.score != null && grade.grade ? `<p class="muted">等级 ${esc(grade.grade)}</p>` : ''}</div>
+      <div><p class="muted">当前成绩</p><p class="big-score">${gradeHtml(grade) || '—'}</p>${grade.score != null && grade.grade ? `<p class="muted">等级 ${esc(grade.grade)}</p>` : ''}</div>
       <div class="gh-side"><p><b>${list.length}</b> 次已评分</p>${avg != null ? `<p>作业平均 <b>${esc(formatScore(avg))}%</b></p>` : ''}</div>
     </div>`;
     if (!list.length) return summary + emptyState('chart', '还没有已评分的作业明细', '老师评分后会出现在这里');
@@ -1728,9 +1741,11 @@
       return `<a class="row grade-row" href="#/course/${esc(course.id)}/a/${esc(a.id)}?from=grades">
         <span class="row-main">
           <span class="row-title">${esc(a.name)}</span>
-          <span class="bar"><span style="width:${pct == null ? 0 : pct}%"></span></span>
+          ${pct != null ? `<span class="bar"><span style="width:${pct}%"></span></span>` : ''}
         </span>
-        <span class="gr-num"><b>${score != null ? esc(formatScore(score)) : esc(a.submission.grade || '—')}</b><small>/ ${esc(formatScore(possible))}</small>${pct != null ? `<em>${esc(fmtPct(pct))}%</em>` : ''}</span>
+        <span class="gr-num">${pct != null
+          ? `<b>${esc(formatScore(score))}</b><small>/ ${esc(formatScore(possible))}</small><em>${esc(fmtPct(pct))}%</em>`
+          : `<b>${esc(zeroPointScore(a) || a.submission.grade || '—')}</b>`}</span>
       </a>`;
     }).join('')}</div>`;
   }
@@ -1787,19 +1802,19 @@
 
     // 最近出分：分组数据里就有每份作业的得分，不用另外请求
     const recent = rows.flatMap(({ c, groups }) => (groups.data ? groups.data.flatMap((g) => present(g.assignments)) : peek(DATA.assignments(c.id)) || [])
-      .filter((a) => a.submission && a.submission.score != null && !submissionState(a.submission).missing)
+      .filter((a) => a.submission && a.submission.score != null && !submissionState(a.submission).missing && (a.points_possible > 0 || zeroPointScore(a)))
       .map((a) => ({ a, c, at: a.submission.graded_at || a.submission.submitted_at || a.due_at })))
       .sort((x, y) => timeOf(y.at) - timeOf(x.at)).slice(0, 8);
 
     return {
       title: '成绩',
       html: page(`
-        ${pageHeader('成绩', { sub: res.data ? `${graded.length} / ${list.length} 门已出分` : '' })}
+        ${pageHeader('成绩', { sub: res.data ? `${rows.filter((x) => gradeText(x)).length} / ${list.length} 门已出成绩` : '' })}
         ${staleNote(res, ...rows.map((x) => x.groups))}
         ${show(res, () => (list.length ? `
         <div class="grade-overview">
           <div class="card grade-hero">
-            <div><p class="muted">平均分${estimated ? '（含构成估算）' : '（已出分课程）'}</p><p class="big-score">${avg != null ? esc(formatScore(avg)) + '<small>%</small>' : '—'}</p></div>
+            <div><p class="muted">平均分（${estimated ? '含构成估算' : rows.some((x) => x.score == null && x.grade) ? '只有等级的课不算' : '已出分课程'}）</p><p class="big-score">${avg != null ? esc(formatScore(avg)) + '<small>%</small>' : '—'}</p></div>
             ${best ? `<div class="gh-side"><p>最高</p><p><b>${esc(courseCode(best.c))}</b> · ${esc(formatScore(best.score))}%</p></div>` : ''}
           </div>
           <div class="card list grade-courses">
@@ -1809,14 +1824,14 @@
                 <span class="dot"></span>
                 <span class="row-main">
                   <span class="row-title">${esc(splitCourseTitle(x.c).name)}</span>
-                  <span class="bar"><span style="width:${x.score != null ? Math.max(2, clampPct(x.score)) : 0}%"></span></span>
+                  ${x.score != null ? `<span class="bar"><span style="width:${Math.max(2, clampPct(x.score))}%"></span></span>` : ''}
                   <span class="row-meta">
                     <span>${esc(courseCode(x.c))}</span>
                     ${x.grade && x.score != null ? `<span>${esc(x.grade)}</span>` : ''}
                     ${byEstimate ? '<span>Canvas 暂无分数 · 按构成估算</span>' : x.estimate != null ? `<span>构成估算 ${esc(formatScore(x.estimate))}%</span>` : ''}
                   </span>
                 </span>
-                <span class="gr-num">${byEstimate ? '<em class="est-tag">估算</em>' : ''}<b>${esc(gradeText(x) || '—')}</b>${x.score != null ? '<small>%</small>' : ''}</span>
+                <span class="gr-num">${byEstimate ? '<em class="est-tag">估算</em>' : ''}<b>${gradeHtml(x, '') || '—'}</b>${x.score != null ? '<small>%</small>' : ''}</span>
               </a>`;
             }).join('')}
           </div>
@@ -1828,7 +1843,7 @@
             const pct = a.points_possible > 0 ? (a.submission.score / a.points_possible) * 100 : null;
             return `<a class="row" href="#/course/${esc(c.id)}/a/${esc(a.id)}?from=grades">
               <span class="row-main"><span class="row-title">${esc(a.name)}</span><span class="row-meta">${courseTag(c.id)}${a.submission.graded_at ? `<span>${esc(fmtRelative(a.submission.graded_at))}</span>` : ''}</span></span>
-              <span class="row-score">${esc(formatScore(a.submission.score))}<small>/${esc(formatScore(a.points_possible))}</small>${pct != null ? `<em>${esc(fmtPct(pct))}%</em>` : ''}</span>
+              ${pct != null ? `<span class="row-score">${esc(formatScore(a.submission.score))}<small>/${esc(formatScore(a.points_possible))}</small><em>${esc(fmtPct(pct))}%</em></span>` : chip(assignmentStatus(a).tone, zeroPointScore(a))}
             </a>`;
           }).join('')}</div>
         </section>` : ''}` : emptyState('chart', '还没有课程')))}`),
@@ -2089,7 +2104,7 @@
     if (a.points_possible > 0) notes.push(`${fmtPct((sub.score / a.points_possible) * 100)}%`);
     if (sub.points_deducted > 0) notes.push(`迟交扣了 ${formatScore(sub.points_deducted)} 分`);
     if (sub.grade_matches_current_submission === false) notes.push('是上一次提交的分数，新交的还没评');
-    const score = a.points_possible > 0 || !label ? `<b>${esc(formatScore(sub.score))}</b> / ${esc(formatScore(a.points_possible))}` : '';
+    const score = a.points_possible > 0 ? `<b>${esc(formatScore(sub.score))}</b> / ${esc(formatScore(a.points_possible))}` : label ? '' : `<b>${esc(zeroPointScore(a) || '0')}</b>`;
     return [score, label ? `<b>${esc(label)}</b>` : '', notes.length ? `<small>${esc(notes.join(' · '))}</small>` : ''].filter(Boolean).join(' ');
   }
 

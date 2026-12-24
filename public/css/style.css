@@ -107,7 +107,7 @@ a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; }
 h1, h2, h3, p { margin: 0; }
 /* 课程名、作业名里常有网址、长文件名这种没空格的长串：放不下就断开，别把整页撑宽 */
-h1, h2, .ph-sub, .ch-code, .ch-meta, .ch-grade, .course-tile, .detail-meta, .rubric-row, .comment-item, .empty-title, .gc-canvas, .profile-name { overflow-wrap: anywhere; }
+h1, h2, .ph-sub, .ch-code, .ch-meta, .ch-grade, .course-tile, .detail-meta, .rubric-row, .comment-item, .empty-title, .gc-canvas, .profile-name, .stat b, .big-score, .mini-grade, .gr-num { overflow-wrap: anywhere; }
 img { max-width: 100%; }
 kbd {
   display: inline-block;
@@ -521,7 +521,7 @@ html.panel-dock .today-side { position: static; }
 .stat:hover { border-color: var(--border-strong); }
 .stat:active { transform: scale(.98); }
 .stat b { font-size: 24px; line-height: 1.1; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.stat span { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat > span { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stat-danger b { color: var(--danger); }
 .stat-warn b { color: var(--warn); }
 .stat-accent b { color: var(--accent-text); }
@@ -531,7 +531,7 @@ html.panel-dock .today-side { position: static; }
 @media (max-width: 420px) {
   .stat { padding: 10px 8px 8px; }
   .stat b { font-size: 20px; }
-  .stat span { font-size: 11.5px; }
+  .stat > span { font-size: 11.5px; }
 }
 
 .week-strip {
@@ -589,7 +589,7 @@ html.panel-dock .today-side { position: static; }
 .mini-row .row-meta { font-size: 12.5px; }
 .mini-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: transparent; }
 .mini-dot.unread { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.mini-grade { font-weight: 700; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.mini-grade { max-width: 45%; text-align: right; font-weight: 700; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 
 /* ============================ 课程列表 ============================ */
 
@@ -664,7 +664,7 @@ html.panel-dock .course-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .ch-grade b { font-size: 24px; line-height: 1.1; font-weight: 750; font-variant-numeric: tabular-nums; }
 .ch-grade b small { font-size: 14px; color: var(--muted); }
-.ch-grade span { font-size: 12px; color: var(--muted); }
+.ch-grade > span { font-size: 12px; color: var(--muted); }
 
 .tabs {
   display: flex; gap: 2px; margin: 0 -8px; overflow-x: auto; scrollbar-width: none;
@@ -750,12 +750,13 @@ html.panel-dock .course-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .big-score { font-size: 40px; line-height: 1.1; font-weight: 750; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .big-score small { font-size: 18px; color: var(--muted); }
+.grade-word { font-size: max(15px, .6em); line-height: 1.3; letter-spacing: 0; }
 .gh-side { text-align: right; color: var(--muted); font-size: 14px; }
 .gh-side b { color: var(--text); }
 .grade-row { align-items: center; }
 .bar { display: block; height: 6px; margin: 4px 0 2px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .bar > span { display: block; height: 100%; border-radius: 3px; background: var(--c, var(--accent)); }
-.gr-num { flex: none; min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.gr-num { flex: none; min-width: 64px; max-width: 45%; text-align: right; font-variant-numeric: tabular-nums; }
 .gr-num b { font-size: 18px; font-weight: 750; }
 .gr-num small { color: var(--muted); font-size: 12px; margin-left: 2px; }
 .gr-num em { display: block; font-style: normal; color: var(--muted); font-size: 12px; }

@@ -39,7 +39,7 @@ export async function messy(t) {
   t.ok((await t.text(page, '#app')).includes('另有 1 门课'), '但会说明还有 1 门');
   t.ok((await t.text(page, '.course-tile[href="#/course/201"]')).includes('Introduction to Thermal Engineering'), '课程名里连着两个代码也能拆对');
   t.ok((await t.text(page, '.course-tile[href="#/course/201"] .ct-grade')) === '84.96%', '84.96 分照实写，不凑成 85');
-  t.ok((await t.text(page, '.course-tile[href="#/course/202"] .ct-grade')) === 'HD', '只给等级的课写等级，不说「暂无成绩」');
+  t.ok((await t.text(page, '.course-tile[href="#/course/202"] .ct-grade')) === 'High Distinction', '只给等级的课写等级，不说「暂无成绩」');
 
   t.step('模块');
   await open('#/course/201?tab=modules', '.module');
@@ -62,8 +62,16 @@ export async function messy(t) {
   t.ok(await page.locator('#panel .detail-desc :is(script, [onclick])').count() === 0, '作业说明里的脚本和 onclick 都去掉了');
   t.ok((await t.text(page, '#panel .comment-list')).includes('<img src=x') && await page.locator('#panel .comment-list img').count() === 0, '评语按纯文字显示，里面的 HTML 不生效');
 
+  t.step('成绩');
+  await open('#/grades', '.grade-courses');
+  t.ok((await t.text(page, '.page-header')).includes('2 / 3 门已出成绩'), '只有等级的课也算出了成绩');
+  t.ok(await page.locator('.grade-courses .grade-row', { hasText: 'Data Structures' }).locator('.bar').count() === 0, '没有分数的课不画空的进度条');
+  t.ok(await t.appears(page, '[data-key="recent"] .row:has-text("Safety Induction") .chip', '通过'), '最近出分里，满分是 0 的写「通过」，不写「0/0」');
+  await open('#/course/201?tab=grades', '.grade-item');
+  t.ok((await t.text(page, '.grade-item:has-text("Safety Induction") .gr-num')) === '通过', '成绩构成里也一样');
+
   t.step('没有空格的长网址、长文件名');
-  for (const [hash, selector] of [['#/home', '.page-today .agenda'], ['#/course/201?tab=modules', '.module'], ['#/course/201?tab=grades', '.grade-item']]) {
+  for (const [hash, selector] of [['#/home', '.page-today .agenda'], ['#/course/201?tab=modules', '.module'], ['#/course/201?tab=grades', '.grade-item'], ['#/course/202?tab=overview', '.ov-stats'], ['#/grades', '.grade-courses']]) {
     await open(hash, selector);
     t.ok(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth), `${hash} 没有被撑宽`);
   }
