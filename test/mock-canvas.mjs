@@ -110,6 +110,9 @@ const notFound = (message = 'The specified resource does not exist.') => ({ stat
 /** 没权限看某一项时 Canvas 给的也是 401，和「令牌失效」只差在文字上 */
 const notAuthorized = () => ({ status: 401, body: { status: 'unauthorized', errors: [{ message: 'user not authorized to perform that action' }] } });
 
+/** 有的学校不让学生查自己的令牌。文字里带着 access token，很容易被误当成「令牌失效」 */
+const notManageable = () => ({ status: 401, body: { errors: [{ message: 'You are not allowed to manage access tokens.' }] } });
+
 const FAILURES = {
   server: { status: 500, text: JSON.stringify({ errors: [{ message: 'An error occurred.' }] }) },
   forbidden: { status: 401, text: JSON.stringify(notAuthorized().body) },
@@ -125,6 +128,7 @@ function route(mock, path, query) {
   const includes = new Set(query.getAll('include[]'));
 
   if (path === '/api/v1/users/self/profile') return data.profile;
+  if (path === '/api/v1/users/self/user_generated_tokens') return data.tokens || notManageable();
   if (path === '/api/v1/courses') return data.courses;
   if (path === '/api/v1/users/self/todo') return data.todo;
   if (path === '/api/v1/planner/items') {

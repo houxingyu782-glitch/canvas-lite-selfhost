@@ -18,7 +18,7 @@
   const {
     parseDate, timeOf, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtTime, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
     present, submissionState, gradeLabel, assignmentStatus, isQuiz, splitCourseTitle, firstChars, courseCode, courseGrade, sortCourses, courseColorIndex, currentTerm, upcomingWork,
-    buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta,
+    buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta, tokenDaysLeft,
   } = window.CanvasLogic;
   const { computeCourseGrade } = window.CanvasGrades;
   const { sanitize, toText, internalTarget, safeUrl } = window.CanvasRichText;
@@ -247,6 +247,7 @@
   /** 所有数据源：叫什么、多久算旧、怎么取。页面、预取、刷新按钮都用这一份 */
   const DATA = {
     profile: { key: 'profile', ttl: 10 * MIN, get: () => API.profile() },
+    expiry: { key: 'expiry', ttl: 12 * 60 * MIN, get: () => API.tokenExpiry() },
     courses: { key: 'courses', ttl: 2 * MIN, get: () => API.courses() },
     planner: { key: 'planner', ttl: MIN, get: () => API.planner(isoDay(-14), isoDay(28)) },
     todo: { key: 'todo', ttl: MIN, get: () => API.todo() },
@@ -413,6 +414,7 @@
     const list = courses();
     if (saveData || !list.length) return [];
     const out = [DATA.planner, DATA.todo, DATA.feed].map((source) => [source, 5 * MIN]); // 角标要用，看着哪一页都保持更新
+    out.push([DATA.expiry, DATA.expiry.ttl]);
     const here = base.courseId;
     if (here) [DATA.assignments, DATA.announcements, DATA.modules, DATA.groups].forEach((source) => out.push([source(here)]));
     list.slice(0, /[23]g/.test(effectiveType) ? 2 : list.length).forEach((c, i) => {
@@ -892,8 +894,15 @@
     return isLoading(res) ? skeleton(kind) : errorBox(res.error);
   }
 
-  function warnNote(key, text) {
-    return `<div class="note note-warn" data-key="${key}" role="status">${icon('alert')}<span>${esc(text)} <button class="link-btn" data-action="retry" type="button">重试</button></span></div>`;
+  function warnNote(key, text, action = '<button class="link-btn" data-action="retry" type="button">重试</button>') {
+    return `<div class="note note-warn" data-key="${key}" role="status">${icon('alert')}<span>${esc(text)} ${action}</span></div>`;
+  }
+
+  /** 令牌快到期了提前说，免得哪天一打开突然要重新登录 */
+  function expiryNote(info) {
+    const days = tokenDaysLeft(info);
+    if (days === null || days > 7) return '';
+    return warnNote('expiry', `登录用的令牌${days ? ` ${days} 天后` : '今天'}到期。先在 Canvas 里生成一个新的，再到`, '<a class="link-btn" href="#/me">设置</a> 退出登录，用新的登录。');
   }
 
   /** 手上是旧数据、这次又没更新成：说清楚是什么时候的，不假装是最新的 */
@@ -1008,10 +1017,10 @@
             <ol class="steps">
               <li>浏览器登录学校 Canvas，左上角 <b>Account（账户）</b> → <b>Settings（设置）</b>。</li>
               <li>找到 <b>Approved Integrations（已批准的集成）</b>，点 <b>+ New Access Token</b>。</li>
-              <li>用途随便填（如 <code>Canvas Lite</code>），<b>Expires（过期时间）留空</b>，令牌就不会过期。</li>
+              <li>用途随便填（如 <code>Canvas Lite</code>）。<b>Expiration date（过期日期）</b>学生必须填，选能选的最晚一天（最长 120 天）；能留空的就留空，令牌不会过期。</li>
               <li>点 <b>Generate Token</b>，复制那一长串字符，粘贴到上面。</li>
             </ol>
-            <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。</p>
+            <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。找不到 <b>+ New Access Token</b>，是学校不让学生自己生成，要问学校 IT。</p>
           </details>
         </section>
       </div>`,
@@ -1075,7 +1084,7 @@
 
   /* ============================ 页面：今天 ============================ */
 
-  function todayView({ use }) {
+  function todayView({ use, peek }) {
     const now = new Date();
     const profile = use(DATA.profile);
     const courseRes = use(DATA.courses);
@@ -1114,6 +1123,7 @@
         <p class="today-summary">${summary}</p>
         ${staleNote(courseRes, planner, todo, feedRes)}
         ${partial ? warnNote('partial', '有一部分事项没加载出来，下面可能不全。') : ''}
+        ${expiryNote(peek(DATA.expiry))}
 
         <div class="today-grid">
           <div class="today-main">
@@ -1881,6 +1891,9 @@
     const theme = config.theme || 'auto';
     const feed = calendarFeedUrl(profile);
     const zone = profile && profile.time_zone;
+    const expiry = use(DATA.expiry).data;
+    const daysLeft = tokenDaysLeft(expiry);
+    const expires = daysLeft === Infinity ? '不会过期' : daysLeft ? `${fmtDate(expiry.at)}，还有 ${daysLeft} 天` : '今天';
     const via = config.proxyUrl ? '云端代理' : /^(localhost|127\.|10\.|192\.168\.)/.test(location.hostname) ? '本机代理' : '网站自带的代理';
 
     return {
@@ -1948,6 +1961,7 @@
           <div class="card list">
             <div class="setting-row"><span class="setting-label">Canvas 地址</span><span class="setting-value mono">${esc(config.baseUrl || '未设置')}</span></div>
             <div class="setting-row"><span class="setting-label">令牌</span><span class="setting-value mono">••••${esc((config.token || '').slice(-4))}</span></div>
+            ${daysLeft === null ? '' : `<div class="setting-row"><span class="setting-label">令牌到期</span><span class="setting-value">${daysLeft <= 7 ? `<b class="t-danger">${esc(expires)}</b>` : esc(expires)}</span></div>`}
             <div class="setting-row"><span class="setting-label">连接方式</span><span class="setting-value">${via}</span></div>
             ${config.proxyUrl ? `<div class="setting-row"><span class="setting-label">代理地址</span><span class="setting-value mono">${esc(config.proxyUrl)}</span></div>` : ''}
           </div>
@@ -1960,7 +1974,8 @@
             <details class="help-row"><summary>快捷键</summary><div class="help-body">
               <p><kbd>/</kbd> 或 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd> 搜索；<kbd>Esc</kbd> 关闭详情面板或弹窗。</p></div></details>
             <details class="help-row"><summary>令牌会过期吗？怎么换？</summary><div class="help-body">
-              <p>在 Canvas 生成令牌时把 <b>Expires</b> 留空，令牌就长期有效。要换令牌：Canvas → Account → Settings → 删除旧令牌 → 新建，然后回这里重新登录。</p></div></details>
+              <p>学生自己生成的令牌，Canvas 规定最长 120 天就到期，有的学校更短；老师和助教的可以不设期限。学校允许查的话，上面会写哪天到期，最后一周「今天」也会提醒。</p>
+              <p>要换令牌：先在 Canvas → Account → Settings 里新建一个，再点下面的「退出登录」，用新的登录。旧的可以在 Canvas 里删掉。</p></div></details>
             <details class="help-row"><summary>为什么网页版需要代理？</summary><div class="help-body">
               <p>Canvas 的 API 默认不允许别的网站直接读取（CORS 限制）。本地运行时由 <code>server/server.mjs</code> 转发；在线版由同源的 Cloudflare 代理转发。</p></div></details>
             <details class="help-row"><summary>数据安全吗？</summary><div class="help-body">

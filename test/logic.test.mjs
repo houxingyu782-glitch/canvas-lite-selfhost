@@ -283,3 +283,14 @@ test('地点里的会议网址单独拿出来，剩下的文字留着', () => {
   ];
   cases.forEach(([value, text, url, meeting]) => assert.deepEqual(L.splitLocation(value), { text, url, meeting }, String(value)));
 });
+
+test('令牌还有几天到期', () => {
+  const left = (expiresAt) => L.tokenDaysLeft({ known: true, at: expiresAt }, NOW);
+  assert.equal(left('2026-08-26T13:59:59Z'), 7); // 悉尼时间 8 月 26 日 23:59
+  assert.equal(left('2026-08-19T13:59:59Z'), 0, '今天到期');
+  assert.equal(left('2026-08-01T00:00:00Z'), 0, '本机时钟不准时不会出现负数');
+  assert.equal(left(null), Infinity, '不会过期');
+  assert.equal(left('乱写的'), null);
+  assert.equal(L.tokenDaysLeft({ known: false }), null);
+  assert.equal(L.tokenDaysLeft(undefined), null, '还没查过');
+});

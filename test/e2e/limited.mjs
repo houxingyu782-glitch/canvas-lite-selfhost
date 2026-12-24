@@ -1,10 +1,11 @@
-/** 能看到的东西比平时少：学校关了 Planner 和日历订阅、放假了一门课都没有。安静地少显示一点，不能报错 */
+/** 能看到的东西比平时少：学校关了 Planner 和日历订阅、不让查令牌、放假了一门课都没有。安静地少显示一点，不能报错 */
 import { basicData, holidayData } from '../mock-data.mjs';
 
 export async function limited(t) {
   const data = basicData();
   data.planner = null;
   delete data.profile.calendar;
+  delete data.tokens;
   const site = await t.serve({ data });
   const page = await (await t.browser(site)).newPage();
 
@@ -22,6 +23,10 @@ export async function limited(t) {
   await page.waitForSelector('.profile-card');
   t.ok(await t.appears(page, '.setting-value', '学校没有提供'), '学校没开日历订阅时给出说明');
   t.ok(!(await t.text(page, '#app')).includes('feeds/calendars'), '不显示空的订阅地址');
+
+  t.step('学校不让查令牌');
+  t.ok(await t.becomes(page, () => /"known":false/.test(localStorage.getItem('canvas-lite.data.expiry'))), '查过了，学校说不行');
+  t.ok(await page.locator('#setup-form').count() === 0 && !(await t.text(page, '#app')).includes('令牌到期'), '不会当成令牌失效踢回登录页，也不显示到期日');
 
   t.step('放假了，一门进行中的课都没有');
   const quiet = await t.serve({ data: holidayData() });

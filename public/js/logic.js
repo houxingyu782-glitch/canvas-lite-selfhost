@@ -562,6 +562,14 @@
     return [kind, sizeText].filter(Boolean).join(' · ');
   }
 
+  /** 令牌还有几天到期（api.js 的 tokenExpiry 问来的）：Infinity 是不会过期，null 是不知道 */
+  function tokenDaysLeft(info, now = new Date()) {
+    if (!info || !info.known) return null;
+    if (!info.at) return Infinity;
+    const end = parseDate(info.at);
+    return end ? Math.max(0, dayDiff(end, now)) : null;
+  }
+
   global.CanvasLogic = {
     DAY,
     present,
@@ -601,5 +609,6 @@
     pointsText,
     fmtPct,
     formatFileMeta,
+    tokenDaysLeft,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

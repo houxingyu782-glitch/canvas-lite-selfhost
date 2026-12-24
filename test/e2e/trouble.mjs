@@ -1,4 +1,4 @@
-/** 出问题的时候：刷新失败、被限流、令牌被撤销、退出登录、同时开着两个标签页 */
+/** 出问题的时候：刷新失败、被限流、令牌快到期、令牌被撤销、退出登录、同时开着两个标签页 */
 export async function trouble(t) {
   const site = await t.serve();
   const { mock } = site;
@@ -54,6 +54,15 @@ export async function trouble(t) {
   await bare.click('#panel .note-warn [data-action="retry"]');
   t.ok(await t.appears(bare, '#panel .detail-desc', '递归'), '重试后说明出来了');
   mock.delay = 0;
+
+  t.step('令牌快到期');
+  await page.goto(`${site.app}/#/me`);
+  t.ok(await t.appears(page, '.setting-row', '还有 100 天'), '设置里写明哪天到期');
+  mock.data.tokens[0].expires_at = new Date(Date.now() + 3 * 86400000).toISOString();
+  await refresh();
+  t.ok(await t.appears(page, '.setting-row .t-danger', '还有 3 天'), '最后一周标红');
+  await page.goto(`${site.app}/#/home`);
+  t.ok(await t.appears(page, '.note-warn', '令牌 3 天后到期'), '「今天」也会提醒');
 
   t.step('令牌被撤销');
   await page.goto(`${site.app}/#/course/101?tab=assignments`);

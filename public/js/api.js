@@ -337,6 +337,25 @@
     return list;
   }
 
+  /** 现在用的令牌哪天到期（学生自己生成的，Canvas 规定最长 120 天，学校可能更短）。
+   *  返回 { known, at }：at 是 null 表示不会过期；known 为假表示问不到，或者认不出是哪一个 */
+  async function tokenExpiry() {
+    const own = config.token;
+    let list;
+    try {
+      list = await getAll('/api/v1/users/self/user_generated_tokens');
+    } catch (err) {
+      if (['network', 'rate', 'server', 'aborted'].includes(err.kind)) throw err;
+      return { known: false }; // 学校不让查就算了。这里的 401 不说明令牌失效，不能因此退回登录页
+    }
+    const live = list.filter((t) => t.workflow_state !== 'deleted' && !(Date.parse(t.expires_at) <= Date.now()));
+    // 令牌本身 Canvas 不会再给，只给开头几个字（token_hint）：有对得上的就看它，没有就看全部。日期只有一种才算数
+    const starts = (hint) => !!hint && (own.startsWith(hint) || own.split('~').pop().startsWith(hint));
+    const mine = live.filter((t) => starts(t.token_hint));
+    const dates = new Set((mine.length ? mine : live).map((t) => t.expires_at || null));
+    return dates.size === 1 ? { known: true, at: Array.from(dates)[0] } : { known: false };
+  }
+
   /** 登录时验证令牌。地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
   async function testConnection() {
     const wrongAddress = () => new ApiError('在这个地址没有找到 Canvas，请检查学校 Canvas 地址。', { kind: 'badresponse' });
@@ -374,6 +393,7 @@
     siteCanvas,
     allAnnouncements,
     modules,
+    tokenExpiry,
 
     profile: () => getOne(PROFILE_PATH),
 

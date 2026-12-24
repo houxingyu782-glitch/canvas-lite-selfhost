@@ -221,3 +221,38 @@ test('模块：Canvas 省略了条目就单独补取，补不到也不影响其�
   assert.deepEqual(list.map((m) => (m.items ? m.items.length : null)), [1, 2, null, null]);
   assert.equal(calls.length, 3);
 });
+
+test('令牌到期日：认得出是哪一个才说，拿不准就说不知道', async () => {
+  const soon = '2099-04-03T13:59:59Z';
+  const later = '2099-08-01T00:00:00Z';
+  const ask = async (token, list) => {
+    API.setConfig({ token });
+    serve(() => json(list));
+    return API.tokenExpiry();
+  };
+  const own = '10716~AbCdEfGhIjKlMnOp';
+  assert.deepEqual(await ask(own, [{ token_hint: 'zzzzz', expires_at: soon }]), { known: true, at: soon }, '只有一个，就是它');
+  assert.deepEqual(await ask(own, [{ token_hint: 'zzzzz', expires_at: null }]), { known: true, at: null }, '不会过期');
+  for (const hint of ['AbCdE', '10716~AbCdE']) {
+    assert.deepEqual(await ask(own, [{ token_hint: 'zzzzz', expires_at: later }, { token_hint: hint, expires_at: soon }]), { known: true, at: soon }, `按开头几个字认：${hint}`);
+  }
+  assert.deepEqual(await ask(own, [{ token_hint: '10716', expires_at: later }, { token_hint: '10716', expires_at: soon }]), { known: false }, '两个都像，日期又不同');
+  assert.deepEqual(await ask(own, [{ expires_at: '2020-01-01T00:00:00Z' }, { expires_at: later, workflow_state: 'deleted' }, { expires_at: soon }]), { known: true, at: soon }, '已经过期、删掉的不可能是现在用的');
+  assert.deepEqual(await ask(own, []), { known: false });
+});
+
+test('令牌到期日：学校不让查时不当成令牌失效；没网、限流才算失败', async () => {
+  const refusal = (status, message, headers) => () => json({ errors: [{ message }] }, { status, ...headers });
+  for (const answer of [
+    refusal(401, 'You are not allowed to manage access tokens.', { 'WWW-Authenticate': 'Bearer realm="canvas-lms"' }),
+    refusal(401, 'user not authorized to perform that action'),
+    refusal(403, 'forbidden'),
+    refusal(404, 'The specified resource does not exist.'),
+    () => new Response('<html>', { status: 200 }),
+  ]) {
+    serve(answer);
+    assert.deepEqual(await API.tokenExpiry(), { known: false });
+  }
+  serve(refusal(403, 'Rate Limit Exceeded'));
+  await failsWith(API.tokenExpiry(), 'rate');
+});
