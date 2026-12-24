@@ -97,8 +97,12 @@ test('过期没交：在线作业报警，纸质和外部工具只提示', () =>
   assert.equal(status({ submission_types: ['online_upload'], submission: { workflow_state: 'unsubmitted', missing: false } }).overdue, false);
   assert.equal(status({ submission_types: ['online_upload'], submission: { workflow_state: 'unsubmitted', missing: true } }).label, '缺交');
   // 没到截止时间、已经交了的都不受影响
-  assert.equal(L.assignmentStatus({ due_at: at('2026-08-21T23:59:00').toISOString(), submission_types: ['on_paper'] }, NOW).label, '未提交');
+  const soon = at('2026-08-21T23:59:00').toISOString();
+  assert.equal(status({ due_at: soon, submission_types: ['on_paper'] }).label, '未提交');
   assert.equal(status({ submission_types: ['online_upload'], submission: { workflow_state: 'submitted', submitted_at: past } }).done, true);
+  // 连提交记录都没有：助教、旁听的课，自己不用交
+  const mine = (due) => { const { label, overdue, closed } = status({ due_at: due, submission_types: ['online_upload'], submission: undefined }); return [label, overdue, closed]; };
+  assert.deepEqual([mine(at(past).toISOString()), mine(soon), mine(null)], [['已截止', false, true], ['', false, false], ['', false, false]]);
 });
 
 const planned = (type, id, when, plannable = {}, extra = {}) => ({
@@ -278,4 +282,15 @@ test('地点里的会议网址单独拿出来，剩下的文字留着', () => {
     [null, '', '', false],
   ];
   cases.forEach(([value, text, url, meeting]) => assert.deepEqual(L.splitLocation(value), { text, url, meeting }, String(value)));
+});
+
+test('令牌还有几天到期', () => {
+  const left = (expiresAt) => L.tokenDaysLeft({ known: true, at: expiresAt }, NOW);
+  assert.equal(left('2026-08-26T13:59:59Z'), 7); // 悉尼时间 8 月 26 日 23:59
+  assert.equal(left('2026-08-19T13:59:59Z'), 0, '今天到期');
+  assert.equal(left('2026-08-01T00:00:00Z'), 0, '本机时钟不准时不会出现负数');
+  assert.equal(left(null), Infinity, '不会过期');
+  assert.equal(left('乱写的'), null);
+  assert.equal(L.tokenDaysLeft({ known: false }), null);
+  assert.equal(L.tokenDaysLeft(undefined), null, '还没查过');
 });

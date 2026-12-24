@@ -213,7 +213,10 @@
     const st = submissionState(sub);
     if (st.missing) return { ...st, overdue: true, closed: false };
     const due = parseDate(a && a.due_at);
-    if (st.done || st.redo || !due || due > (now || new Date())) return { ...st, overdue: false, closed: false };
+    const past = !!due && due <= (now || new Date());
+    // 学生的作业一定带着提交记录（没交也有一条「未提交」）。没有就是助教、旁听，自己不用交，别说「未提交」「逾期」
+    if (!sub) return { label: past ? '已截止' : '', tone: 'muted', done: false, overdue: false, closed: past };
+    if (st.done || st.redo || !past) return { ...st, overdue: false, closed: false };
     if (pastDueState(sub, a.submission_types) === 'overdue') return { label: '逾期', tone: 'danger', done: false, overdue: true, closed: false };
     return { label: '已截止', tone: 'muted', done: false, overdue: false, closed: true, offline: needsNothingOnline(a.submission_types) };
   }
@@ -559,14 +562,20 @@
     return [kind, sizeText].filter(Boolean).join(' · ');
   }
 
+  /** 令牌还有几天到期（api.js 的 tokenExpiry 问来的）：Infinity 是不会过期，null 是不知道 */
+  function tokenDaysLeft(info, now = new Date()) {
+    if (!info || !info.known) return null;
+    if (!info.at) return Infinity;
+    const end = parseDate(info.at);
+    return end ? Math.max(0, dayDiff(end, now)) : null;
+  }
+
   global.CanvasLogic = {
     DAY,
-    HOUR,
     present,
     parseDate,
     timeOf,
     addDays,
-    startOfDay,
     dayDiff,
     dayKey,
     isoDay,
@@ -582,7 +591,6 @@
     greeting,
     submissionState,
     gradeLabel,
-    tracksSubmission,
     assignmentStatus,
     isQuiz,
     splitCourseTitle,
@@ -601,5 +609,6 @@
     pointsText,
     fmtPct,
     formatFileMeta,
+    tokenDaysLeft,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

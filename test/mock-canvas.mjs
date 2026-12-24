@@ -8,6 +8,7 @@
  * 数据在 mock-data.mjs。这里负责把 Canvas 的脾气演得像一点：分页、公告只给 28 天、
  * 有一门课没权限就拒绝整个请求、条目多的模块不带 items、限流时返回 403。
  */
+import fs from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { basicData, messyData } from './mock-data.mjs';
@@ -40,9 +41,12 @@ export async function createMock({ data = basicData(), port = 0 } = {}) {
     const wait = typeof mock.delay === 'function' ? mock.delay(path) : mock.delay;
     if (wait) await new Promise((resolve) => { setTimeout(resolve, wait); });
 
-    // 文件的下载地址自带钥匙（verifier），浏览器直接打开，不带令牌
-    if (/^\/files\/\d+\/download$/.test(path) && url.searchParams.get('verifier')) {
-      send(res, 200, '%PDF-1.4 mock', { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="lecture10.pdf"' });
+    // 浏览器直接打开的文件，不带令牌：下载地址自带钥匙（verifier），或者是临时签名的地址（public_url）
+    const opened = path.match(/^\/(files|signed)\/(\d+)(\/download)?$/);
+    if (opened && url.searchParams.get(opened[1] === 'signed' ? 'signature' : 'verifier')) {
+      const info = data.files[opened[2]];
+      if (info['content-type'] === 'image/svg+xml') send(res, 200, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>', { 'content-type': 'image/svg+xml' });
+      else send(res, 200, '%PDF-1.4 mock', { 'content-type': 'application/pdf', 'content-disposition': `attachment; filename="${info.filename}"` });
       return;
     }
 
@@ -109,6 +113,9 @@ const notFound = (message = 'The specified resource does not exist.') => ({ stat
 /** 没权限看某一项时 Canvas 给的也是 401，和「令牌失效」只差在文字上 */
 const notAuthorized = () => ({ status: 401, body: { status: 'unauthorized', errors: [{ message: 'user not authorized to perform that action' }] } });
 
+/** 有的学校不让学生查自己的令牌。文字里带着 access token，很容易被误当成「令牌失效」 */
+const notManageable = () => ({ status: 401, body: { errors: [{ message: 'You are not allowed to manage access tokens.' }] } });
+
 const FAILURES = {
   server: { status: 500, text: JSON.stringify({ errors: [{ message: 'An error occurred.' }] }) },
   forbidden: { status: 401, text: JSON.stringify(notAuthorized().body) },
@@ -124,6 +131,7 @@ function route(mock, path, query) {
   const includes = new Set(query.getAll('include[]'));
 
   if (path === '/api/v1/users/self/profile') return data.profile;
+  if (path === '/api/v1/users/self/user_generated_tokens') return data.tokens || notManageable();
   if (path === '/api/v1/courses') return data.courses;
   if (path === '/api/v1/users/self/todo') return data.todo;
   if (path === '/api/v1/planner/items') {
@@ -142,8 +150,9 @@ function route(mock, path, query) {
       .sort((a, b) => Date.parse(b.posted_at) - Date.parse(a.posted_at));
   }
 
-  const file = path.match(/^\/api\/v1\/files\/(\d+)$/);
-  if (file) return data.files[file[1]] || notFound();
+  const file = path.match(/^\/api\/v1\/files\/(\d+)(\/public_url)?$/);
+  if (file && !data.files[file[1]]) return notFound();
+  if (file) return file[2] ? { public_url: `{BASE}/signed/${file[1]}?signature=mock` } : data.files[file[1]];
 
   const m = path.match(/^\/api\/v1\/courses\/(\d+)(\/.*)$/);
   if (!m) return null;
@@ -206,7 +215,7 @@ function inRange(date, start, end) {
   return (!start || time >= Date.parse(start)) && (!end || time <= Date.parse(end));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.argv[2] || 9911);
   const mock = await createMock({ port, data: process.argv[3] === 'messy' ? messyData() : basicData() });
   console.log(`mock canvas on ${mock.url} (token: ${TOKEN})`);

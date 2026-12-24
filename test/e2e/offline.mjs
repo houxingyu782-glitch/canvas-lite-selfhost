@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { seal } from '../../scripts/stamp.mjs';
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'public');
 
@@ -10,13 +11,10 @@ export async function offline(t) {
   // 用一份复制出来的网页文件，后面好假装发新版本
   const publicDir = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-lite-'));
   await fs.cp(PUBLIC, publicDir, { recursive: true });
+  const app = path.join(publicDir, 'js', 'app.js');
   const release = async (version) => {
-    const edit = async (file, pattern) => {
-      const full = path.join(publicDir, file);
-      await fs.writeFile(full, (await fs.readFile(full, 'utf8')).replace(pattern, `$1${version}'`));
-    };
-    await edit('js/app.js', /(const VERSION = ')[^']*'/);
-    await edit('sw.js', /(const FINGERPRINT = ')[^']*'/);
+    await fs.writeFile(app, (await fs.readFile(app, 'utf8')).replace(/(const VERSION = ')[^']*'/, `$1${version}'`));
+    seal(publicDir);
   };
   await release('1.0.1');
 
@@ -58,7 +56,23 @@ export async function offline(t) {
     t.step('发了新版本');
     await settings();
     t.ok((await version()).includes('v1.0.1'), '现在是 1.0.1');
+    const before = await fs.readFile(app);
     await release('1.0.2');
+    const after = await fs.readFile(app);
+    await fs.writeFile(app, before); // 正在部署：sw.js 已经是新的，别的文件还有旧的
+    const installed = await page.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const worker = new Promise((resolve) => { reg.addEventListener('updatefound', () => resolve(reg.installing)); });
+      await reg.update();
+      const next = await worker;
+      return new Promise((resolve) => {
+        const done = () => /redundant|activated/.test(next.state) && resolve(next.state);
+        next.addEventListener('statechange', done);
+        done();
+      });
+    });
+    t.ok(installed === 'redundant' && (await page.evaluate(() => caches.keys())).length === 1, '新旧文件混在一起时不装，继续用旧的一整套');
+    await fs.writeFile(app, after);
     await page.reload(); // 重新打开应用：先出来的是旧版，后台发现有新版，马上换上
     t.ok(await t.appears(page, '.page-foot', 'v1.0.2'), '重新打开后自己换成 1.0.2');
     t.ok((await page.evaluate(() => caches.keys())).length === 1, '旧版本的文件已删掉');

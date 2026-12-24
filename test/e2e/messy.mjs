@@ -53,6 +53,8 @@ export async function messy(t) {
   t.ok((await t.text(page, '#module-402 .module-count')) === '24 项', '条目多的模块数目正确');
   await page.click('#module-402 summary');
   t.ok(await page.locator('#module-402 .module-item').count() === 24, '条目多的模块单独取回来了');
+  const download = async (locator) => (await Promise.all([page.waitForEvent('download'), locator.click()]))[0].suggestedFilename();
+  t.ok((await download(page.locator('#module-401 .module-item', { hasText: 'Unit_of_Study' }))) === 'outline.pdf', '下载地址不带钥匙时，换成临时签名的地址下载');
 
   t.step('作业的几种特殊情况');
   await open('#/course/201?tab=assignments', '.assignment-row');
@@ -66,6 +68,8 @@ export async function messy(t) {
   t.ok(!(await t.text(page, '#panel')).includes('老师没有写作业说明'), '不会说成老师没写说明');
   await open('#/course/201/a/8002', '#panel .rubric-list');
   t.ok(await page.evaluate(() => !!(document.querySelector('#panel .detail-desc').compareDocumentPosition(document.querySelector('#panel .rubric-list')) & Node.DOCUMENT_POSITION_FOLLOWING)), '没评分的作业先写要求，再列评分标准');
+  t.ok(await t.becomes(page, () => /\/signed\/598\?/.test(document.querySelector('#panel .detail-desc img').src) && document.querySelector('#panel .detail-desc img').naturalWidth === 40), '老师插的图片要登录才看得到时，也换成临时签名的地址');
+  t.ok((await download(page.locator('#panel a.comment-att'))) === 'outline.pdf', '评语里的附件也一样');
   t.ok(await page.locator('#panel .detail-desc :is(script, [onclick])').count() === 0, '作业说明里的脚本和 onclick 都去掉了');
   t.ok((await t.text(page, '#panel .comment-list')).includes('<img src=x') && await page.locator('#panel .comment-list img').count() === 0, '评语按纯文字显示，里面的 HTML 不生效');
 

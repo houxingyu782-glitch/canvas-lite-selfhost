@@ -18,14 +18,14 @@
   const {
     parseDate, timeOf, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtTime, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
     present, submissionState, gradeLabel, assignmentStatus, isQuiz, splitCourseTitle, firstChars, courseCode, courseGrade, sortCourses, courseColorIndex, currentTerm, upcomingWork,
-    buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta,
+    buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta, tokenDaysLeft,
   } = window.CanvasLogic;
   const { computeCourseGrade } = window.CanvasGrades;
   const { sanitize, toText, internalTarget, safeUrl } = window.CanvasRichText;
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.5.1';
+  const VERSION = '2.6.0';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
@@ -243,10 +243,12 @@
 
   const MIN = 60000;
   const FEED_DAYS = 45;
+  const EXPIRY_NOTICE = 3; // 令牌还剩这么几天时开始提醒
 
   /** 所有数据源：叫什么、多久算旧、怎么取。页面、预取、刷新按钮都用这一份 */
   const DATA = {
     profile: { key: 'profile', ttl: 10 * MIN, get: () => API.profile() },
+    expiry: { key: 'expiry', ttl: 12 * 60 * MIN, get: () => API.tokenExpiry() },
     courses: { key: 'courses', ttl: 2 * MIN, get: () => API.courses() },
     planner: { key: 'planner', ttl: MIN, get: () => API.planner(isoDay(-14), isoDay(28)) },
     todo: { key: 'todo', ttl: MIN, get: () => API.todo() },
@@ -413,6 +415,7 @@
     const list = courses();
     if (saveData || !list.length) return [];
     const out = [DATA.planner, DATA.todo, DATA.feed].map((source) => [source, 5 * MIN]); // 角标要用，看着哪一页都保持更新
+    out.push([DATA.expiry, DATA.expiry.ttl]);
     const here = base.courseId;
     if (here) [DATA.assignments, DATA.announcements, DATA.modules, DATA.groups].forEach((source) => out.push([source(here)]));
     list.slice(0, /[23]g/.test(effectiveType) ? 2 : list.length).forEach((c, i) => {
@@ -593,11 +596,13 @@
     state.renderedUrl = location.href;
     closeOverlays();
 
-    if (!API.isConfigured() && route.path !== '/setup') {
-      if (!state.returnTo) state.returnTo = route.hash;
+    const setup = route.path === '/setup';
+    const renew = setup && route.query.has('renew'); // 登录着的时候来换令牌
+    if (!API.isConfigured() && (!setup || renew)) {
+      if (!setup && !state.returnTo) state.returnTo = route.hash;
       return void go('#/setup', { replace: true, reset: true });
     }
-    if (API.isConfigured() && route.path === '/setup') return void go('#/home', { replace: true, reset: true });
+    if (API.isConfigured() && setup && !renew) return void go('#/home', { replace: true, reset: true });
     for (const [re, to] of LEGACY) {
       const target = re.test(route.path) && to(route.query);
       if (target) return void go(target, { replace: true });
@@ -632,8 +637,9 @@
       sessionStorage.setItem(MODULES_KEY, JSON.stringify(Array.from(openModules).slice(-200)));
     } catch (e) { /* 忽略 */ }
   });
-  // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去
-  ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
+  // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去。
+  // touchstart 还有一个用处：iPhone 的 Safari 要有人听它，按住时的 :active 样式才会生效
+  ['wheel', 'touchstart', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
     state.touched = true;
     want.page = 0;
     want.panel = 0;
@@ -737,6 +743,7 @@
     want.page = scroll ? scroll.page : 0;
     applyScroll();
     if (matched.view === setupView) {
+      syncTokenLink();
       $($('#f-base').value ? '#f-token' : '#f-base').focus({ preventScroll: true });
       return void prefillAddress();
     }
@@ -834,7 +841,7 @@
   }
 
   function chip(tone, label) {
-    return `<span class="chip chip-${tone}">${esc(label)}</span>`;
+    return label ? `<span class="chip chip-${tone}">${esc(label)}</span>` : '';
   }
 
   function emptyState(iconName, title, hint = '', extra = '') {
@@ -891,8 +898,15 @@
     return isLoading(res) ? skeleton(kind) : errorBox(res.error);
   }
 
-  function warnNote(key, text) {
-    return `<div class="note note-warn" data-key="${key}" role="status">${icon('alert')}<span>${esc(text)} <button class="link-btn" data-action="retry" type="button">重试</button></span></div>`;
+  function warnNote(key, text, action = '<button class="link-btn" data-action="retry" type="button">重试</button>') {
+    return `<div class="note note-warn" data-key="${key}" role="status">${icon('alert')}<span>${esc(text)} ${action}</span></div>`;
+  }
+
+  /** 令牌快到期了提前说，免得哪天一打开突然要重新登录。学生的令牌只有 30 天，提醒太早会一直挂着 */
+  function expiryNote(info) {
+    const days = tokenDaysLeft(info);
+    if (days === null || days > EXPIRY_NOTICE) return '';
+    return warnNote('expiry', `登录用的令牌${days ? ` ${days} 天后` : '今天'}到期。`, '<a class="link-btn" href="#/setup?renew">换新令牌</a>');
   }
 
   /** 手上是旧数据、这次又没更新成：说清楚是什么时候的，不假装是最新的 */
@@ -916,13 +930,22 @@
   }
 
   /** 附件列表：作业的附件、自己交的文件、公告的附件 */
+  /** 附件链接的属性。地址要登录 Canvas 才打得开的，改成点的时候再去取一个能直接下载的 */
+  function fileAttrs(url) {
+    const href = linkHref(url);
+    if (!href) return '';
+    const target = API.needsLogin(href) ? internalTarget(href, API.canvasOrigin()) : null;
+    const how = target && target.kind === 'file' ? `data-internal="1" data-kind="file" data-id="${target.id}"` : 'target="_blank" rel="noopener"';
+    return `href="${esc(href)}" ${how}`;
+  }
+
   function fileList(files) {
     const rows = (files || []).filter(Boolean).map((f) => {
-      const href = linkHref(f.url);
+      const attrs = fileAttrs(f.url);
       const name = f.display_name || f.filename || '附件';
       const inner = `<span class="row-ico">${icon('file')}</span>
         <span class="row-main"><span class="row-title">${esc(name)}</span><span class="row-meta"><span>${esc(formatFileMeta(f))}</span></span></span>`;
-      return href ? `<a class="row" href="${esc(href)}" target="_blank" rel="noopener">${inner}${icon('download', 'row-arrow')}</a>` : `<div class="row">${inner}</div>`;
+      return attrs ? `<a class="row" ${attrs}>${inner}${icon('download', 'row-arrow')}</a>` : `<div class="row">${inner}</div>`;
     });
     return rows.length ? `<div class="card list attach-list">${rows.join('')}</div>` : '';
   }
@@ -955,12 +978,13 @@
   }
 
   function setupView() {
+    const renewing = API.isConfigured(); // 登录着还能看到这一页，就是来换令牌的
     const { base: linkBase = '', proxy: linkProxy = '' } = state.prefill || {};
     const prefillBase = linkBase || config.baseUrl;
     const prefillProxy = linkProxy || config.proxyUrl;
 
     return {
-      title: '连接 Canvas',
+      title: renewing ? '换新令牌' : '连接 Canvas',
       html: `
       <div class="setup">
         <section class="setup-intro">
@@ -976,13 +1000,15 @@
 
         <section class="setup-form-wrap">
           <form class="card setup-form" id="setup-form" novalidate>
-            <h2>连接你的 Canvas</h2>
+            <h2>${renewing ? '换新令牌' : '连接你的 Canvas'}</h2>
             ${state.setupNotice ? `<div class="note note-warn" role="alert">${icon('alert')}<span>${esc(state.setupNotice)}</span></div>` : ''}
+            ${renewing ? '<div class="note"><span>现在的令牌还能用。新的验证通过以后才会换掉它，数据都还在。</span></div>' : ''}
             <label class="field">
               <span class="field-label">学校 Canvas 地址</span>
               <input class="input" id="f-base" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
                 placeholder="https://canvas.yourschool.edu" value="${esc(prefillBase)}" required>
             </label>
+            <a class="btn btn-block" id="token-link" target="_blank" rel="noopener" hidden>${icon('external')} 去 Canvas 生成令牌</a>
             <label class="field">
               <span class="field-label">个人访问令牌（API Token）</span>
               <span class="input-wrap">
@@ -999,22 +1025,42 @@
               <p class="field-hint">使用本地服务或本项目的 Cloudflare Pages 部署时留空。</p>
             </details>
             <div class="form-error" id="setup-error" role="alert" hidden></div>
-            <button class="btn btn-primary btn-block" type="submit" id="setup-submit">连接 Canvas</button>
+            <button class="btn btn-primary btn-block" type="submit" id="setup-submit">${renewing ? '换上' : '连接 Canvas'}</button>
+            ${renewing ? '<button class="link-btn setup-cancel" type="button" data-action="back" data-fallback="#/me">先不换</button>' : ''}
           </form>
 
           <details class="card help-card">
             <summary>怎么拿 API 令牌？</summary>
             <ol class="steps">
-              <li>浏览器登录学校 Canvas，左上角 <b>Account（账户）</b> → <b>Settings（设置）</b>。</li>
-              <li>找到 <b>Approved Integrations（已批准的集成）</b>，点 <b>+ New Access Token</b>。</li>
-              <li>用途随便填（如 <code>Canvas Lite</code>），<b>Expires（过期时间）留空</b>，令牌就不会过期。</li>
+              <li>点上面的「去 Canvas 生成令牌」。没有这个按钮的话，用浏览器登录学校 Canvas，左上角 <b>Account（账户）</b> → <b>Settings（设置）</b>。</li>
+              <li>往下找到 <b>Approved Integrations（已批准的集成）</b>，点 <b>+ New Access Token</b>。</li>
+              <li>用途随便填（如 <code>Canvas Lite</code>）。<b>Expiration date（过期日期）</b>选能选的最晚一天：Canvas 现在规定学生的令牌最长 30 天，到期再来生成一个。</li>
               <li>点 <b>Generate Token</b>，复制那一长串字符，粘贴到上面。</li>
             </ol>
-            <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。</p>
+            <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。<b>+ New Access Token</b> 找不到或者点不了，是学校不让学生自己生成，要问学校 IT。</p>
           </details>
         </section>
       </div>`,
     };
+  }
+
+  /** 登录页里填的学校地址；还没填、不像网址就是空的 */
+  function schoolAddress() {
+    try {
+      const { protocol, hostname, origin } = new URL(API.normalizeBaseUrl($('#f-base').value));
+      return /^https?:$/.test(protocol) && hostname.includes('.') ? origin : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 学校地址填好了，就给一个直达「生成令牌」那一页的按钮。
+   *  登录链接带来的地址不给：万一是假冒的学校，点过去会被骗走 Canvas 密码 */
+  function syncTokenLink() {
+    const link = $('#token-link');
+    const address = schoolAddress();
+    link.hidden = !address || address === (state.prefill || {}).base;
+    link.href = `${address}/profile/settings`;
   }
 
   /** 站点配好了学校的话，地址不用用户自己填 */
@@ -1023,6 +1069,7 @@
     const input = $('#f-base');
     if (!address || !input || input.value) return;
     input.value = address;
+    syncTokenLink();
     if (document.activeElement === input) $('#f-token').focus({ preventScroll: true });
   }
 
@@ -1031,7 +1078,7 @@
     const tokenInput = $('#f-token');
     const errorEl = $('#setup-error');
     const submit = $('#setup-submit');
-    const address = API.normalizeBaseUrl(baseInput.value);
+    const address = schoolAddress();
     const token = tokenInput.value.trim();
 
     const fail = (message, input) => {
@@ -1040,41 +1087,44 @@
       input.focus();
     };
     errorEl.hidden = true;
-    if (!address) return fail('请填写学校 Canvas 地址。', baseInput);
-    try {
-      const parsed = new URL(address);
-      if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname.includes('.')) throw new Error('bad');
-    } catch (e) {
-      return fail('地址看起来不对，应该形如 https://canvas.yourschool.edu。', baseInput);
-    }
+    if (!baseInput.value.trim()) return fail('请填写学校 Canvas 地址。', baseInput);
+    if (!address) return fail('地址看起来不对，应该形如 https://canvas.yourschool.edu。', baseInput);
     if (!token) return fail('请粘贴 API 令牌。', tokenInput);
     if (token.length < 20) return fail('令牌好像太短了，请确认复制完整。', tokenInput);
     if (/[^\x21-\x7e]/.test(token)) return fail('令牌里混进了空格或中文字符，请重新复制一次。', tokenInput);
 
     submit.disabled = true;
+    const label = submit.textContent;
     submit.innerHTML = '<span class="spinner"></span> 正在验证…';
-    API.setConfig({ baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) }, { save: false });
+    const login = { baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) };
     try {
-      const profile = await API.testConnection();
-      API.setConfig({}); // 能用，这才存到本机
+      const profile = await API.testConnection(login);
+      // 能用，这才换上。还是同一个人的话，上次的数据接着用；换了人就全部清掉
+      const renewing = API.isConfigured();
+      const samePerson = address === config.baseUrl && (store.peek('profile') || {}).id === profile.id;
       const target = state.returnTo || '#/home';
-      store.clear();
+      API.cancelAll();
+      API.setConfig(login);
+      if (samePerson) store.reset();
+      else store.clear();
       store.put('profile', profile);
+      store.put('expiry', { known: false }); // 上一个令牌的到期日不算数了
+      store.refresh([DATA.expiry]);
       Object.assign(state, { prefill: null, setupNotice: '', returnTo: null, feedIds: null });
-      toast(`欢迎，${fullName(profile)}`, 'ok');
-      go(target, { replace: true, reset: true });
+      toast(renewing ? '新令牌换上了' : `欢迎，${fullName(profile)}`, 'ok');
+      if (renewing) goBack();
+      else go(target, { replace: true, reset: true });
     } catch (err) {
-      API.setConfig({ token: '' }, { save: false });
       fail(err.message || '连接失败，请检查地址和令牌。', tokenInput);
       submit.disabled = false;
-      submit.textContent = '连接 Canvas';
+      submit.textContent = label;
     }
     return undefined;
   }
 
   /* ============================ 页面：今天 ============================ */
 
-  function todayView({ use }) {
+  function todayView({ use, peek }) {
     const now = new Date();
     const profile = use(DATA.profile);
     const courseRes = use(DATA.courses);
@@ -1113,6 +1163,7 @@
         <p class="today-summary">${summary}</p>
         ${staleNote(courseRes, planner, todo, feedRes)}
         ${partial ? warnNote('partial', '有一部分事项没加载出来，下面可能不全。') : ''}
+        ${expiryNote(peek(DATA.expiry))}
 
         <div class="today-grid">
           <div class="today-main">
@@ -1880,6 +1931,9 @@
     const theme = config.theme || 'auto';
     const feed = calendarFeedUrl(profile);
     const zone = profile && profile.time_zone;
+    const expiry = use(DATA.expiry).data;
+    const daysLeft = tokenDaysLeft(expiry);
+    const expires = daysLeft === Infinity ? '不会过期' : daysLeft ? `${fmtDate(expiry.at)}，还有 ${daysLeft} 天` : '今天';
     const via = config.proxyUrl ? '云端代理' : /^(localhost|127\.|10\.|192\.168\.)/.test(location.hostname) ? '本机代理' : '网站自带的代理';
 
     return {
@@ -1947,6 +2001,8 @@
           <div class="card list">
             <div class="setting-row"><span class="setting-label">Canvas 地址</span><span class="setting-value mono">${esc(config.baseUrl || '未设置')}</span></div>
             <div class="setting-row"><span class="setting-label">令牌</span><span class="setting-value mono">••••${esc((config.token || '').slice(-4))}</span></div>
+            ${daysLeft === null ? '' : `<div class="setting-row"><span class="setting-label">令牌到期</span><span class="setting-value">${daysLeft <= EXPIRY_NOTICE ? `<b class="t-danger">${esc(expires)}</b>` : esc(expires)}</span></div>`}
+            <a class="setting-row as-button" href="#/setup?renew"><span class="setting-label">换新令牌</span><span class="setting-value">${icon('right')}</span></a>
             <div class="setting-row"><span class="setting-label">连接方式</span><span class="setting-value">${via}</span></div>
             ${config.proxyUrl ? `<div class="setting-row"><span class="setting-label">代理地址</span><span class="setting-value mono">${esc(config.proxyUrl)}</span></div>` : ''}
           </div>
@@ -1959,7 +2015,8 @@
             <details class="help-row"><summary>快捷键</summary><div class="help-body">
               <p><kbd>/</kbd> 或 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd> 搜索；<kbd>Esc</kbd> 关闭详情面板或弹窗。</p></div></details>
             <details class="help-row"><summary>令牌会过期吗？怎么换？</summary><div class="help-body">
-              <p>在 Canvas 生成令牌时把 <b>Expires</b> 留空，令牌就长期有效。要换令牌：Canvas → Account → Settings → 删除旧令牌 → 新建，然后回这里重新登录。</p></div></details>
+              <p>会。Canvas 从 2026 年 7 月起规定，学生自己生成的令牌最长 30 天，有的学校更短。学校允许查的话，上面会写哪天到期，最后 ${EXPIRY_NOTICE} 天「今天」也会提醒。</p>
+              <p>换的时候点上面的「换新令牌」，在 Canvas 里生成一个粘贴进来就行，这里的数据和设置都还在。</p></div></details>
             <details class="help-row"><summary>为什么网页版需要代理？</summary><div class="help-body">
               <p>Canvas 的 API 默认不允许别的网站直接读取（CORS 限制）。本地运行时由 <code>server/server.mjs</code> 转发；在线版由同源的 Cloudflare 代理转发。</p></div></details>
             <details class="help-row"><summary>数据安全吗？</summary><div class="help-body">
@@ -2214,8 +2271,8 @@
         // 录音、录像评语的文字部分只是一句固定的英文，换成能点的链接
         text: media ? '' : String(c.comment || '').trim(),
         files: [
-          ...(media ? [{ name: `${c.media_comment.media_type === 'video' ? '录像' : '录音'}评语`, href: media }] : []),
-          ...present(c.attachments).map((f) => ({ name: f.display_name || f.filename || '附件', href: linkHref(f.url) })),
+          ...(media ? [{ name: `${c.media_comment.media_type === 'video' ? '录像' : '录音'}评语`, attrs: fileAttrs(media) }] : []),
+          ...present(c.attachments).map((f) => ({ name: f.display_name || f.filename || '附件', attrs: fileAttrs(f.url) })),
         ],
       };
     }).filter((c) => c.text || c.files.length);
@@ -2233,8 +2290,8 @@
             ${c.at ? `<span class="comment-time">${esc(c.at)}</span>` : ''}
           </div>
           ${c.text ? `<p class="comment-body">${esc(c.text)}</p>` : ''}
-          ${c.files.length ? `<div class="comment-atts">${c.files.map((f) => (f.href
-            ? `<a class="comment-att" href="${esc(f.href)}" target="_blank" rel="noopener">${icon('file')}<span>${esc(f.name)}</span>${icon('download')}</a>`
+          ${c.files.length ? `<div class="comment-atts">${c.files.map((f) => (f.attrs
+            ? `<a class="comment-att" ${f.attrs}>${icon('file')}<span>${esc(f.name)}</span>${icon('download')}</a>`
             : `<span class="comment-att">${icon('file')}<span>${esc(f.name)}</span></span>`)).join('')}</div>` : ''}
         </div>`).join('')}
       </div>
@@ -2512,6 +2569,13 @@
 
   /* ============================ 全局事件 ============================ */
 
+  /** 回到来的那一页；直接打开的没有来处，就去 fallback */
+  function goBack(fallback = '#/home') {
+    const from = history.state && history.state.canvasLiteFrom;
+    if (from && !isDetailHash(from)) history.back();
+    else go(fallback, { replace: true });
+  }
+
   function panelBack() {
     if (history.state && history.state.canvasLiteFrom) history.back();
     else go(base.hash || '#/home', { replace: true });
@@ -2530,11 +2594,7 @@
 
   /** 点击 data-action 元素时做什么；参数是被点的元素 */
   const ACTIONS = {
-    back(el) {
-      const from = history.state && history.state.canvasLiteFrom;
-      if (from && !isDetailHash(from)) history.back();
-      else go(el.dataset.fallback || '#/home', { replace: true });
-    },
+    back: (el) => goBack(el.dataset.fallback),
     'panel-back': panelBack,
     'panel-close': panelClose,
     refresh: (el) => refreshArea(panel.contains(el) ? detail : base),
@@ -2631,6 +2691,7 @@
 
   document.addEventListener('input', (event) => {
     if (event.target.id === 'palette-input') runSearch();
+    else if (event.target.id === 'f-base') syncTokenLink();
     else if (event.target.id === 'course-search') {
       state.courseFilter = event.target.value;
       paintBase();
@@ -2641,11 +2702,24 @@
   document.addEventListener('toggle', (event) => {
     if (event.target.matches('details.module')) openModules.set(event.target.id.replace('module-', ''), event.target.open);
   }, true);
-  document.addEventListener('error', (event) => {
-    if (!event.target.matches || !event.target.matches('.avatar-img') || badAvatars.has(event.target.src)) return;
-    badAvatars.add(event.target.src);
+  document.addEventListener('error', ({ target: el }) => {
+    if (!el.matches) return;
+    if (el.matches('.rich-text img')) retryImage(el);
+    if (!el.matches('.avatar-img') || badAvatars.has(el.src)) return;
+    badAvatars.add(el.src);
     paintBase();
   }, true);
+
+  const retried = new WeakSet();
+
+  /** 老师插的图片打不开：要登录 Canvas 才看得到的话，换成临时签名的地址再试，一张只试一次 */
+  async function retryImage(img) {
+    const target = API.needsLogin(img.src) ? internalTarget(img.src, API.canvasOrigin()) : null;
+    if (!target || target.kind !== 'file' || retried.has(img)) return;
+    retried.add(img);
+    const url = linkHref(await API.signedUrl(target.id).catch(() => ''));
+    if (url) img.src = url;
+  }
 
   document.addEventListener('submit', (event) => {
     if (event.target.id !== 'setup-form') return;

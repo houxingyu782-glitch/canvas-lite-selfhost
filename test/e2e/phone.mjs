@@ -13,6 +13,9 @@ export async function phone(t) {
   await page.waitForSelector('#setup-form');
   t.ok((await hashOf(page)) === '#/setup', '未登录时跳到 #/setup');
   t.ok(await page.locator('#tabbar').isHidden(), '登录页不显示底部导航');
+  t.ok(await page.evaluate(() => Array.from(document.querySelectorAll('#setup-form input')).every((el) => parseFloat(getComputedStyle(el).fontSize) >= 16)), '输入框的字不小于 16px，iPhone 点进去不会放大整页');
+  await page.fill('#f-base', 'https://canvas.example.edu');
+  t.ok(await page.locator('#token-link').isVisible(), '填好学校地址，就有按钮直达生成令牌的那一页');
   await t.shot(page, '01-setup.png');
 
   t.step('登录后进入「今天」');

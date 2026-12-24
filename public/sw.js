@@ -6,10 +6,10 @@
  * 页面收到「换好了」的通知后，找不打扰人的时候刷新（app.js 的「应用更新」）。
  *
  * VERSION 和 FINGERPRINT 由 npm run stamp 写入，不要手改。FINGERPRINT 是下面这些文件的内容摘要：
- * 文件改了却没更新它，浏览器会一直用旧的，所以 npm test 会检查。
+ * 文件改了却没更新它，浏览器会一直用旧的，或者怎么都装不上，所以 npm test 会检查。
  */
-const VERSION = '2.5.1';
-const FINGERPRINT = '4107248843c7';
+const VERSION = '2.6.0';
+const FINGERPRINT = 'a266d886c122-b17df24390f3';
 const CACHE = `canvas-lite-v${VERSION}-${FINGERPRINT}`;
 
 const SHELL = [
@@ -30,11 +30,27 @@ const SHELL = [
   './icons/apple-touch-icon.png',
 ];
 
+/** 下载到的脚本和样式是不是同一版。正在部署的那一两秒，可能拿到一半新一半旧，存下来就会一直坏着。
+ *  算法和 scripts/stamp.mjs 的 digest 一样。首页不核对：有的平台会往里面加统计代码 */
+async function intact(cache) {
+  let all = '';
+  for (const url of SHELL.filter((x) => /\.(js|css)$/.test(x))) {
+    all += url.slice(2) + (await (await cache.match(url)).text()).replace(/\r\n/g, '\n');
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(all)));
+  const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return FINGERPRINT.startsWith(hex.slice(0, 12));
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    // reload：绕过浏览器自己的缓存，拿到的一定是这一版。有一个没下载成就整套不装，继续用旧的，下次再来
+    // reload：绕过浏览器自己的缓存。有一个没下载成，或者新旧混在一起，就整套不装，继续用旧的，下次再来
     await cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })));
+    if (!(await intact(cache))) {
+      await caches.delete(CACHE);
+      throw new Error('下载到的文件不是同一版，下次再装');
+    }
     await self.skipWaiting();
   })());
 });

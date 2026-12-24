@@ -1,0 +1,2 @@
+# 换行统一用 LF。Git for Windows 默认会改成 CRLF，那样同一份代码在两台电脑上算出来的内容摘要就不一样了
+* text=auto eol=lf

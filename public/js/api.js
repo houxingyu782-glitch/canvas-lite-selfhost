@@ -28,14 +28,16 @@
 
   /* ---------------- 地址与登录信息 ---------------- */
 
+  /** 只留「https://学校域名」：地址多半是从浏览器地址栏整条复制的，后面带着路径和参数 */
   function normalizeBaseUrl(input) {
     let value = String(input || '').trim();
     if (!value) return '';
-    if (!/^https?:\/\//i.test(value)) value = 'https://' + value;
-    value = value.replace(/\/+$/, '');
-    // 去掉用户从浏览器地址栏复制进来的路径
-    value = value.replace(/\/(login|dashboard|calendar|grades|courses|assignments|files|pages|modules|conversations)(\/.*)?$/i, '');
-    return value;
+    if (!/^[a-z]+:\/\//i.test(value)) value = 'https://' + value;
+    try {
+      return new URL(value).origin;
+    } catch (e) {
+      return value; // 不像网址，原样留着，登录页会提示
+    }
   }
 
   function normalizeProxyUrl(input) {
@@ -59,10 +61,8 @@
     return setConfig(config);
   }
 
-  /** save: false —— 只在这一页生效，不写到本机（登录时令牌还没验证过） */
-  function setConfig(patch, { save = true } = {}) {
+  function setConfig(patch) {
     Object.assign(config, patch);
-    if (!save) return config;
     try {
       global.localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
     } catch (e) {
@@ -92,7 +92,7 @@
     return originMemo.origin;
   }
 
-  function buildUrl(path, query) {
+  function buildUrl(path, query, { proxyUrl } = config) {
     const clean = path.startsWith('/') ? path : '/' + path;
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query || {})) {
@@ -102,7 +102,7 @@
     }
     const qs = params.toString();
     // 本地服务和 Cloudflare Pages 都自带同源代理，写相对地址就行；另外填了代理地址的走那边
-    return config.proxyUrl + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
+    return proxyUrl + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
   }
 
   /* ---------------- 发请求 ---------------- */
@@ -128,9 +128,9 @@
   }
 
   /** 发一次请求，返回 { status, ok, headers, text }；连不上、超时、被取消都抛 ApiError */
-  async function send(url) {
-    const headers = { Authorization: `Bearer ${config.token}`, Accept: 'application/json' };
-    if (!config.proxyUrl) headers['X-Canvas-Host'] = config.baseUrl;
+  async function send(url, { baseUrl, token, proxyUrl } = config) {
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+    if (!proxyUrl) headers['X-Canvas-Host'] = baseUrl;
 
     const { signal } = session;
     const controller = new AbortController();
@@ -157,15 +157,15 @@
   const offline = () => !!global.navigator && global.navigator.onLine === false;
 
   /** 连接断了、网关临时出错，马上再试一次多半就好；超时、限流和明确的拒绝不重试 */
-  async function sendWithRetry(url) {
+  async function sendWithRetry(url, login) {
     try {
-      const res = await send(url);
+      const res = await send(url, login);
       if (res.status !== 502 && res.status !== 504) return res;
     } catch (err) {
       if (err.kind !== 'network' || err.detail === 'timeout' || offline()) throw err;
     }
     await new Promise((resolve) => { setTimeout(resolve, RETRY_DELAY); });
-    return send(url);
+    return send(url, login);
   }
 
   function parseJson(text) {
@@ -239,10 +239,11 @@
     return null;
   }
 
-  async function request(path, query) {
+  /** login：用哪一套地址和令牌，一般就是现在登录着的 */
+  async function request(path, query, login = config) {
     // 退出登录后，翻页翻到一半的请求到这里就停
-    if (!config.token) throw new ApiError('请求已取消', { kind: 'aborted' });
-    const res = await sendWithRetry(buildUrl(path, query));
+    if (!login.token) throw new ApiError('请求已取消', { kind: 'aborted' });
+    const res = await sendWithRetry(buildUrl(path, query, login), login);
 
     const remaining = Number.parseFloat(res.headers.get('X-Rate-Limit-Remaining'));
     if (Number.isFinite(remaining)) rate.remaining = remaining;
@@ -335,12 +336,57 @@
     return list;
   }
 
-  /** 登录时验证令牌。地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
-  async function testConnection() {
+  /** 这个文件地址要登录 Canvas 才打得开吗：地址里没带钥匙（verifier）的就是。别的域名的都带着签名，不用 */
+  function needsLogin(url) {
+    try {
+      const { origin, searchParams } = new URL(url, canvasOrigin() || undefined);
+      return origin === canvasOrigin() && !searchParams.has('verifier');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 临时签名的文件地址：不用登录 Canvas 也打得开，过一阵子失效 */
+  const signedUrl = async (fileId) => (await getOne(`/api/v1/files/${fileId}/public_url`) || {}).public_url || '';
+
+  /** 文件信息。Canvas 说过要把下载地址里的钥匙去掉（2026 年改了几次日期，还没定），到时候换成临时签名的地址 */
+  async function file(fileId) {
+    const info = await getOne(`/api/v1/files/${fileId}`);
+    if (info && info.url && needsLogin(info.url)) {
+      const url = await signedUrl(fileId).catch(() => '');
+      // Canvas 的文件服务器不加 download=1 就直接在浏览器里打开，PDF 会把应用这一页顶掉；签名不管这个参数
+      const inline = /^https:\/\/[^/]+\.inscloudgate\.net\/[^?]*\?/.test(url) && !/[?&]download=/.test(url);
+      info.url = (inline ? `${url}&download=1` : url) || info.url;
+    }
+    return info;
+  }
+
+  /** 现在用的令牌哪天到期（学生自己生成的，Canvas 规定最长 30 天，学校可能更短）。
+   *  返回 { known, at }：at 是 null 表示不会过期；known 为假表示问不到，或者认不出是哪一个 */
+  async function tokenExpiry() {
+    const own = config.token;
+    let list;
+    try {
+      list = await getAll('/api/v1/users/self/user_generated_tokens');
+    } catch (err) {
+      if (['network', 'rate', 'server', 'aborted'].includes(err.kind)) throw err;
+      return { known: false }; // 学校不让查就算了。这里的 401 不说明令牌失效，不能因此退回登录页
+    }
+    const live = list.filter((t) => t.workflow_state !== 'deleted' && !(Date.parse(t.expires_at) <= Date.now()));
+    // 令牌本身 Canvas 不会再给，只给开头几个字（token_hint）：有对得上的就看它，没有就看全部。日期只有一种才算数
+    const starts = (hint) => !!hint && (own.startsWith(hint) || own.split('~').pop().startsWith(hint));
+    const mine = live.filter((t) => starts(t.token_hint));
+    const dates = new Set((mine.length ? mine : live).map((t) => t.expires_at || null));
+    return dates.size === 1 ? { known: true, at: Array.from(dates)[0] } : { known: false };
+  }
+
+  /** 登录前拿这一套地址和令牌试一次，现在登录着的不受影响。
+   *  地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
+  async function testConnection(login) {
     const wrongAddress = () => new ApiError('在这个地址没有找到 Canvas，请检查学校 Canvas 地址。', { kind: 'badresponse' });
-    const profile = await getOne(PROFILE_PATH).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
-    if (!profile || typeof profile !== 'object' || profile.id == null) throw wrongAddress();
-    return profile;
+    const { data } = await request(PROFILE_PATH, undefined, login).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
+    if (!data || typeof data !== 'object' || data.id == null) throw wrongAddress();
+    return data;
   }
 
   /** 这个站点配的是哪所学校（两个代理都会回答），登录页拿来预填。问不到就返回空，让用户自己填 */
@@ -372,6 +418,10 @@
     siteCanvas,
     allAnnouncements,
     modules,
+    file,
+    needsLogin,
+    signedUrl,
+    tokenExpiry,
 
     profile: () => getOne(PROFILE_PATH),
 
@@ -424,8 +474,6 @@
 
     announcement: (courseId, topicId) => getOne(`/api/v1/courses/${courseId}/discussion_topics/${topicId}`),
 
-    // 文件元数据里带一个签名下载地址，浏览器可直接下载，不用再登 Canvas
-    file: (fileId) => getOne(`/api/v1/files/${fileId}`),
 
     frontPage: (courseId) => getOne(`/api/v1/courses/${courseId}/front_page`),
 
