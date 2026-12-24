@@ -863,6 +863,13 @@
     </div>`;
   }
 
+  const canvasBtn = (path, label) => `<a class="btn" href="${esc(canvasHref(path))}" target="_blank" rel="noopener">${label} ${icon('external')}</a>`;
+
+  /** 一门进行中的课都没有：放假、结课，或者刚开学还没发布。旧课程 Canvas 网页里还列着 */
+  function noCourses(iconName) {
+    return emptyState(iconName, '现在没有进行中的课程', '放假、结课以后这里会空着；如果刚开学，可能课程还没发布。以前的课和成绩可以到 Canvas 里看。', canvasBtn('/courses', '在 Canvas 中看全部课程'));
+  }
+
   function skeleton(kind) {
     if (kind === 'panel') {
       return `<div class="sk sk-line" style="width:30%"></div><div class="sk sk-title"></div>
@@ -1135,7 +1142,7 @@
             <section class="card side-card">
               <div class="section-head"><h2>课程</h2><a class="section-link" href="#/courses">全部 ${icon('right')}</a></div>
               ${courseRes.data
-                ? list.length ? `<div class="mini-list">${list.map((c) => miniCourse(c, pending)).join('')}</div>` : '<p class="empty-inline">还没有进行中的课程</p>'
+                ? list.length ? `<div class="mini-list">${list.map((c) => miniCourse(c, pending)).join('')}</div>` : '<p class="empty-inline">现在没有进行中的课程</p>'
                 : isLoading(courseRes) ? skeleton('lines') : '<p class="empty-inline">课程没加载出来</p>'}
             </section>
           </aside>
@@ -1297,7 +1304,7 @@
           <label class="search-box">${icon('search')}<input id="course-search" type="search" placeholder="筛选课程" value="${esc(state.courseFilter)}" autocomplete="off" spellcheck="false" aria-label="筛选课程"></label>
           <div class="course-grid" id="course-list">${shown.length ? shown.map((c) => courseTile(c, peek(DATA.assignments(c.id)), waiting)).join('') : '<p class="empty-inline">没有匹配的课程</p>'}</div>
           ${res.data.truncated ? '<p class="empty-inline">课程较多，只显示了前一部分</p>' : ''}`
-          : emptyState('book', '还没有进行中的课程', '如果刚开学，可能课程还没发布')))}
+          : noCourses('book')))}
         ${hidden ? `<p class="page-foot">另有 ${hidden} 门课还没开放或已经结束，Canvas 不让看内容，这里就没有列出来。</p>` : ''}`),
     };
   }
@@ -1333,7 +1340,7 @@
       const back = '<a class="btn" href="#/courses">返回课程</a>';
       if (isLoading(res) || res.refreshing) return { title: '课程', html: page(skeleton('list')) };
       if (res.data === undefined) return { title: '课程', html: page(errorBox(res.error)) };
-      return { title: '找不到这门课', html: page(emptyState('book', '找不到这门课', '可能已经结课，或者你不在这门课里', back)) };
+      return { title: '找不到这门课', html: page(emptyState('book', '找不到这门课', '可能已经结课，或者你不在这门课里', `${back} ${canvasBtn(`/courses/${params[0]}`, '在 Canvas 中打开')}`)) };
     }
 
     const tab = courseTab(query);
@@ -1782,7 +1789,7 @@
         </div>` : ''}
         ${show(ready ? res : { ...res, data: undefined }, () => (list.length
           ? `<div class="card list feed-list">${list.map((a) => announcementRow(a, 'feed', true)).join('')}</div>${res.data.truncated ? `<p class="page-foot">公告太多，只列了最近的 ${all.length} 条</p>` : ''}`
-          : emptyState('megaphone', '没有公告', `${filter ? '这门课' : ''}最近 ${FEED_DAYS} 天${filter ? '' : '各门课都'}没有发公告`)))}`, 'page-feed'),
+          : emptyState('megaphone', '没有公告', !courses().length ? '现在没有进行中的课程' : `${filter ? '这门课' : ''}最近 ${FEED_DAYS} 天${filter ? '' : '各门课都'}没有发公告`)))}`, 'page-feed'),
     };
   }
 
@@ -1813,7 +1820,7 @@
     return {
       title: '成绩',
       html: page(`
-        ${pageHeader('成绩', { sub: res.data ? `${rows.filter((x) => gradeText(x)).length} / ${list.length} 门已出成绩` : '' })}
+        ${pageHeader('成绩', { sub: list.length ? `${rows.filter((x) => gradeText(x)).length} / ${list.length} 门已出成绩` : '' })}
         ${staleNote(res, ...rows.map((x) => x.groups))}
         ${show(res, () => (list.length ? `
         <div class="grade-overview">
@@ -1850,7 +1857,7 @@
               ${pct != null ? `<span class="row-score">${esc(formatScore(a.submission.score))}<small>/${esc(formatScore(a.points_possible))}</small><em>${esc(fmtPct(pct))}%</em></span>` : chip(assignmentStatus(a).tone, zeroPointScore(a))}
             </a>`;
           }).join('')}</div>
-        </section>` : ''}` : emptyState('chart', '还没有课程')))}`),
+        </section>` : ''}` : noCourses('chart')))}`),
     };
   }
 
