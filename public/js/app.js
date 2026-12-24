@@ -16,7 +16,7 @@
 
   const API = window.CanvasAPI;
   const {
-    parseDate, timeOf, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
+    parseDate, timeOf, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtTime, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
     present, submissionState, gradeLabel, assignmentStatus, isQuiz, splitCourseTitle, firstChars, courseCode, courseGrade, sortCourses, courseColorIndex, currentTerm, upcomingWork,
     buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta,
   } = window.CanvasLogic;
@@ -1210,7 +1210,7 @@
     let time;
     if (item.overdue || item.closed) time = esc(item.due.label.replace(/ ?已截止 ?/, ''));
     else if (!item.day) time = '—';
-    else if (dayDiff(item.day, now) > 6) time = esc(fmtDate(item.day, now));
+    else if (dayDiff(item.day, now) > 6) time = `${esc(fmtDate(item.day, now))}<small>${item.allDay ? '全天' : esc(fmtTime(item.dueAt))}</small>`;
     else time = esc(item.due.short);
 
     let status = '';
@@ -1223,13 +1223,17 @@
     const outside = item.external ? canvasHref(item.external) : '';
     const inside = item.href || routeFor(internalTarget(outside, API.canvasOrigin()));
     const attrs = inside ? `href="${esc(inside)}${inside.includes('?') ? '' : '?from=today'}"` : outside ? `href="${esc(outside)}" target="_blank" rel="noopener"` : '';
-    const tag = attrs ? 'a' : 'div';
-    return `<${tag} class="row agenda-row ${item.done ? 'is-done' : ''}" ${attrs} style="--c:${colorOf(item.courseId)}">
+    // 有会议链接时一行里有两个能点的地方，链接不能套链接：外层改用 div，标题的链接铺满整行，按钮叠在上面
+    const join = linkHref(item.location.url);
+    const tag = attrs && !join ? 'a' : 'div';
+    const title = `${item.done ? `<span class="done-tick">${icon('tick')}</span>` : ''}${esc(item.title)}`;
+    return `<${tag} class="row agenda-row ${item.done ? 'is-done' : ''}" ${join ? '' : attrs} style="--c:${colorOf(item.courseId)}">
       <span class="ar-time ${item.overdue ? 't-danger' : ''}">${time}</span>
       <span class="ar-bar"></span>
       <span class="row-main">
-        <span class="row-title">${item.done ? `<span class="done-tick">${icon('tick')}</span>` : ''}${esc(item.title)}</span>
-        <span class="row-meta">${courseTag(item.courseId)}<span>${icon(TYPE_ICON[item.typeLabel] || 'pen', 'meta-ico')}${esc(item.typeLabel)}</span>${item.points ? `<span>${esc(pointsText(item.points))}</span>` : ''}${item.location ? `<span>${esc(item.location)}</span>` : ''}</span>
+        <span class="row-title">${join && attrs ? `<a class="row-cover" ${attrs}>${title}</a>` : title}</span>
+        <span class="row-meta">${courseTag(item.courseId)}<span>${icon(TYPE_ICON[item.typeLabel] || 'pen', 'meta-ico')}${esc(item.typeLabel)}</span>${item.points ? `<span>${esc(pointsText(item.points))}</span>` : ''}${item.location.text ? `<span>${esc(item.location.text)}</span>` : ''}</span>
+        ${join ? `<a class="btn btn-sm row-join" href="${esc(join)}" target="_blank" rel="noopener">${icon('external')} ${item.location.meeting ? '加入会议' : '打开链接'}</a>` : ''}
       </span>
       ${status}
     </${tag}>`;

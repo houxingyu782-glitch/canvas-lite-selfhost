@@ -164,7 +164,7 @@ test('时间线：标记完成、过期太久、备忘链接、进行中的日�
   assert.deepEqual([byId(20).done, byId(20).state.label], [true, '已标记完成']);
   assert.equal(byId(21), undefined, '过期 18 天的不再提醒');
   assert.equal(byId(22).external, null, '备忘不给接口地址');
-  assert.deepEqual([byId(23).ongoing, byId(23).location, L.dayKey(byId(23).day)], [true, 'Lab 3', '20260819']);
+  assert.deepEqual([byId(23).ongoing, byId(23).location.text, L.dayKey(byId(23).day)], [true, 'Lab 3', '20260819']);
   assert.equal(byId(24), undefined, '已经结束的日程不显示');
   assert.equal(L.dayKey(agenda.find((i) => i.title === '考试周').day), '20260819', '跨天日程归在今天');
   assert.deepEqual([byId(26).due.label, byId(26).ongoing], ['今天 全天', true]);
@@ -265,4 +265,17 @@ test('有一条日期写坏了，别的顺序照样对', () => {
   assert.deepEqual(agenda.map((x) => x.title), ['备忘1', '备忘2', '备忘3', '备忘9']);
   const posted = [['旧', day(-3)], ['坏', '不是日期'], ['新', day(-1)], ['中', day(-2)]].map(([id, postedAt]) => ({ id, postedAt }));
   assert.deepEqual(L.newestFirst(posted).map((a) => a.id), ['新', '中', '旧', '坏']);
+});
+
+test('地点里的会议网址单独拿出来，剩下的文字留着', () => {
+  const cases = [
+    ['Room 305', 'Room 305', '', false],
+    ['https://uni.zoom.us/j/812?pwd=Ab', '', 'https://uni.zoom.us/j/812?pwd=Ab', true],
+    ['Zoom：https://uni.zoom.us/j/812，密码 246810', 'Zoom 密码 246810', 'https://uni.zoom.us/j/812', true],
+    ['Online (https://teams.microsoft.com/l/meetup-join/19%3a).', 'Online', 'https://teams.microsoft.com/l/meetup-join/19%3a', true],
+    ['Library, map: https://maps.example.edu/b/12', 'Library, map', 'https://maps.example.edu/b/12', false],
+    ['https://zoom.us.evil.example/j/1', '', 'https://zoom.us.evil.example/j/1', false],
+    [null, '', '', false],
+  ];
+  cases.forEach(([value, text, url, meeting]) => assert.deepEqual(L.splitLocation(value), { text, url, meeting }, String(value)));
 });

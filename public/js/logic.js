@@ -369,6 +369,22 @@
   /** 把 Planner + To-do 合成一条时间线。
    *  lookup(courseId, assignmentId)：可选，返回已缓存的作业对象，用来补上提交方式等 Planner 不给的信息；
    *  zone：可选，学校的时区，用来判断全天日程是哪一天 */
+  const MEETING_HOST = /(^|\.)(zoom\.us|zoom\.com|zoom\.com\.cn|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com)$/i;
+
+  /** 网课常把会议网址写在「地点」里：把网址拿出来做成按钮，剩下的（会议密码之类）照常显示 */
+  function splitLocation(value) {
+    const text = String(value || '').trim();
+    const [found] = text.match(/https?:\/\/[^\s<>"'\u0080-\uffff]+/i) || [];
+    if (!found) return { text, url: '', meeting: false };
+    const url = found.replace(/[).,;:!?]+$/, '');
+    const at = text.indexOf(url);
+    const before = text.slice(0, at).replace(/[\s:：,，;；|([（【<\-–—]+$/, '');
+    const after = text.slice(at + url.length).replace(/^[\s.,，。;；|)\]）】>\-–—]+/, '');
+    let host = '';
+    try { host = new URL(url).hostname; } catch (e) { /* 写坏了的网址，界面上会当成没有 */ }
+    return { text: `${before} ${after}`.trim(), url, meeting: MEETING_HOST.test(host) };
+  }
+
   function buildAgenda(planner, todo, options) {
     const { now = new Date(), lookup = null, zone = '' } = options || {};
     const map = new Map();
@@ -404,7 +420,7 @@
         dueAt: (isEvent ? eventStart(p, zone) : p.due_at || p.todo_date) || entry.plannable_date || null,
         endAt: isEvent ? p.end_at || null : null,
         allDay: isEvent && !!p.all_day,
-        location: isEvent ? String(p.location_name || '').trim() : '',
+        location: splitLocation(isEvent ? p.location_name : ''),
         type,
         typeLabel: plannerTypeLabel(type, isQuiz(p) || isQuiz(cached)),
         points: p.points_possible,
@@ -433,7 +449,7 @@
         dueAt: a.due_at || null,
         endAt: null,
         allDay: false,
-        location: '',
+        location: splitLocation(''),
         type: 'assignment',
         typeLabel: isQuiz(a) || isQuiz(cached) ? '测验' : '作业',
         points: a.points_possible,
@@ -575,6 +591,7 @@
     courseColorIndex,
     currentTerm,
     upcomingWork,
+    splitLocation,
     buildAgenda,
     normalizeAnnouncement,
     newestFirst,

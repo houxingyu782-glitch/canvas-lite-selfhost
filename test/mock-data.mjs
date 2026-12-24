@@ -422,7 +422,7 @@ export function messyData() {
     pages: { 201: { outline: { title: '课程大纲', url: 'outline', updated_at: at(-30), html_url: '{BASE}/courses/201/pages/outline', body: '<p>评分：作业 40%，期末 60%。</p>' } } },
     planner: [
       event(6101, 1, 10),
-      event(6102, 8, 10, { location_name: `https://uni-example.zoom.us/j/81234567890?pwd=${'QWxhZGRpbjpvcGVu'.repeat(4)}` }),
+      event(6102, 8, 10, { location_name: `Zoom：https://uni-example.zoom.us/j/81234567890?pwd=${'QWxhZGRpbjpvcGVu'.repeat(4)} 密码 246810` }),
       event(6103, 3, 0, { title: '校历：停课复习周', all_day: true, all_day_date: dateOf(3), end_at: null, location_name: null }),
       ...[assignments[0], assignments[1]].map((a) => ({
         plannable_type: 'assignment',
