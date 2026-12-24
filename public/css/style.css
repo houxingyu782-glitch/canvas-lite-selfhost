@@ -1149,6 +1149,15 @@ html.no-chrome .app { margin: 0 !important; padding: 0 !important; }
 @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.98); } }
 @keyframes up { from { transform: translateY(100%); } }
 
+/* 不认识 color-mix 的旧浏览器（iOS 16.1 及以前）：没有底色、字看不清的几处换成实色。
+   不能靠「前面先垫一行实色」：带 var() 的写法旧浏览器也会先收下，算的时候才作废，不会退回上一行 */
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .tabbar, .panel-bar { background: var(--surface); }
+  .wd.is-today { color: var(--on-accent); }
+  .gc-lost { background: var(--danger); }
+  .spinner { border: 2px dotted var(--on-accent); }
+}
+
 /* 系统开了「高对比度」：浏览器把背景色都去掉。靠颜色块表示的东西保住原来的颜色，选中的加个框 */
 @media (forced-colors: active) {
   .dot, .ctag::before, .ar-bar, .wd-dots i, .mini-dot, .course-tile::before, .tabs a.on::after, .row.is-active::after,

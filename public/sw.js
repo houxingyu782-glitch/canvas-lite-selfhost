@@ -9,7 +9,7 @@
  * 文件改了却没更新它，浏览器会一直用旧的，所以 npm test 会检查。
  */
 const VERSION = '2.5.1';
-const FINGERPRINT = 'be562c516b57';
+const FINGERPRINT = '889970934e4f';
 const CACHE = `canvas-lite-v${VERSION}-${FINGERPRINT}`;
 
 const SHELL = [
