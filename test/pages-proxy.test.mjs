@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import test from 'node:test';
 import worker from '../public/_worker.js';
 
@@ -62,31 +63,29 @@ test('Pages forwards reads to the configured origin and preserves Canvas paginat
   ]);
 });
 
-const page = '<html><head><!--LOCAL_SERVER--></head><body>Canvas Lite</body></html>';
-const htmlAssets = { ASSETS: { fetch: () => new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8', ETag: '"abc"' } }) } };
-
-test('Pages pre-fills the configured Canvas address on the login page', async () => {
-  const response = await worker.fetch(new Request(site), { ...htmlAssets, ...env });
-  const html = await response.text();
-  assert.ok(html.includes(`<script>window.__CANVAS_LITE_BASE__=${JSON.stringify(origin)}</script>`));
-  assert.ok(!html.includes('<!--LOCAL_SERVER-->'));
-  assert.equal(response.headers.get('ETag'), null);
-});
-
-test('Pages leaves HTML untouched without a valid CANVAS_ORIGIN', async () => {
+test('Pages tells the login page which Canvas it is configured for', async () => {
+  const ask = async (configuration) => (await worker.fetch(new Request(`${site}/api/canvas-lite`), configuration)).json();
+  assert.deepEqual(await ask(env), { canvas: origin });
   for (const configuration of [{}, { CANVAS_ORIGIN: 'http://canvas.example.edu' }, { CANVAS_ORIGIN: 'https://canvas.example.edu/</script>' }]) {
-    const html = await (await worker.fetch(new Request(site), { ...htmlAssets, ...configuration })).text();
-    assert.equal(html, page);
+    assert.deepEqual(await ask(configuration), { canvas: null });
   }
 });
 
-test('Pages does not rewrite non-HTML assets', async () => {
-  const script = 'console.log("<!--LOCAL_SERVER-->")';
-  const response = await worker.fetch(new Request(`${site}/js/app.js`), {
-    ASSETS: { fetch: () => new Response(script, { headers: { 'Content-Type': 'text/javascript' } }) },
-    ...env,
-  });
-  assert.equal(await response.text(), script);
+test('Pages forwards nothing but the Canvas REST API', async (t) => {
+  const upstream = t.mock.method(globalThis, 'fetch', () => new Response());
+  for (const path of ['/api/graphql', '/api/v10/courses', '/api/', '/api/lti/courses']) {
+    const response = await worker.fetch(new Request(site + path, { headers: { 'X-Canvas-Host': origin, Authorization: 'Bearer test-only-token' } }), env);
+    assert.equal(response.status, 404, path);
+  }
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('Pages runs the proxy for /api only and sends every page with a security policy', async () => {
+  const read = (name) => fs.readFile(new URL(`../public/${name}`, import.meta.url), 'utf8');
+  assert.deepEqual(JSON.parse(await read('_routes.json')).include, ['/api/*']);
+  const headers = await read('_headers');
+  assert.match(headers, /^\/\*$/m);
+  assert.match(headers, /^  Content-Security-Policy: default-src 'none'; script-src 'self';/m);
 });
 
 test('Pages reports an upstream redirect instead of following it', async (t) => {

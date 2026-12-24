@@ -7,233 +7,166 @@
  *   2. 把 /api/v1/... 的请求转发到你的 Canvas 实例，并带上你的 API token
  *
  * 用法：
- *   node server/server.mjs                 # 默认 http://127.0.0.1:8787
- *   PORT=9000 node server/server.mjs       # 换端口
- *   CANVAS_HOST=canvas.ubc.ca node ...     # 固定学校域名（不填则用网页里填的地址）
+ *   node server/server.mjs                                  # 默认 http://127.0.0.1:8787
+ *   PORT=9000 node server/server.mjs                        # 换端口
+ *   CANVAS_HOST=https://canvas.example.edu node server/...  # 只转发到这个学校（不填则用网页里填的地址）
  */
 import http from 'node:http';
 import https from 'node:https';
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import dns from 'node:dns';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
-const PORT = Number(process.env.PORT || 8787);
-const HOST = process.env.HOST || '127.0.0.1';
-const FIXED_CANVAS_HOST = (process.env.CANVAS_HOST || '').trim();
-const ALLOW_INSECURE_LOCAL = process.env.ALLOW_INSECURE_LOCAL === '1';
-const MAX_BODY = 25 * 1024 * 1024; // 25MB
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
-// 复用连接 + 缓存 DNS：手机网络下第一次解析域名偶尔会很慢（十几秒），
-// 预解析并缓存能避免登录时「第一次请求超时」。
-const dnsCache = new Map();
-
-/** 带缓存的 DNS 查询：手机网络的 DNS 偶尔会卡十几秒，缓存后不再每个请求都查 */
-function cachedLookup(hostname, options, callback) {
-  const all = options && options.all;
-  const hit = dnsCache.get(hostname);
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
-    if (all) callback(null, hit.addrs.map((address) => ({ address, family: 4 })));
-    else callback(null, hit.addrs[0], 4);
-    return;
-  }
-  dns.lookup(hostname, { ...options, family: 4, all: true }, (err, addrs) => {
-    if (err || !addrs || !addrs.length) {
-      callback(err || new Error('DNS 解析失败'), undefined, undefined);
-      return;
-    }
-    const addresses = addrs.map((item) => item.address);
-    dnsCache.set(hostname, { at: Date.now(), addrs: addresses });
-    if (all) callback(null, addrs.map((item) => ({ address: item.address, family: item.family })));
-    else callback(null, addresses[0], 4);
-  });
-}
-
-const upstreamAgent = new https.Agent({
-  keepAlive: true,
-  keepAliveMsecs: 1000,
-  maxSockets: 6,
-  maxFreeSockets: 4,
-  timeout: 8000,
-});
-
-function warmUpHost(host) {
-  if (!host) return;
-  const started = Date.now();
-  dns.lookup(host, { family: 4 }, (err, address) => {
-    if (err) {
-      log(`DNS 预解析失败 ${host}: ${err.message}`);
-      return;
-    }
-    log(`DNS 预解析 ${host} → ${address} (${Date.now() - started}ms)`);
-  });
-}
+const CONNECT_TIMEOUT = 12000; // 连不上就换一条新连接再试一次
+const TOTAL_TIMEOUT = 40000; // 网页等 45 秒就放弃，这里早一点，好把原因说清楚
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.txt': 'text/plain; charset=utf-8',
 };
 
-const HOP_BY_HOP = new Set([
-  'host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
-  'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length',
-]);
+// 只转发这几个请求头。不能原样照搬：浏览器会把 127.0.0.1 上别的程序的 Cookie 也带过来
+const REQUEST_HEADERS = ['authorization', 'accept', 'accept-encoding', 'user-agent'];
+const RESPONSE_HEADERS = ['content-type', 'content-encoding', 'content-disposition', 'link', 'x-rate-limit-remaining', 'retry-after', 'www-authenticate'];
 
-function log(...args) {
-  const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  console.log(`[${time}]`, ...args);
+/* ---------- 连接 Canvas ---------- */
+
+const dnsCache = new Map();
+
+/** 带缓存的 DNS 查询：手机网络的 DNS 偶尔会卡十几秒，缓存后不再每个请求都查 */
+function cachedLookup(hostname, options, callback) {
+  const reply = (addresses) => {
+    if (options.all) callback(null, addresses);
+    else callback(null, addresses[0].address, addresses[0].family);
+  };
+  const hit = dnsCache.get(hostname);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
+    reply(hit.addresses);
+    return;
+  }
+  dns.lookup(hostname, { family: 4, all: true }, (err, addresses) => {
+    if (err || !addresses.length) {
+      callback(err || new Error('DNS 解析失败'));
+      return;
+    }
+    dnsCache.set(hostname, { at: Date.now(), addresses });
+    reply(addresses);
+  });
 }
+
+const keepAlive = new https.Agent({ keepAlive: true, maxSockets: 12, maxFreeSockets: 4, timeout: 20000 });
 
 /** 只允许普通域名，禁止 localhost / 内网 / 带路径，避免被当成内网跳板 */
-function parseCanvasHost(raw) {
-  if (!raw) return null;
-  let value = String(raw).trim();
-  if (!value) return null;
-  value = value.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+function parseCanvasHost(raw, allowInsecureLocal) {
+  const value = String(raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
   const m = value.match(/^([a-z0-9.-]+)(?::(\d+))?$/i);
   if (!m) return null;
-  const hostname = m[1].toLowerCase();
-  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-    return ALLOW_INSECURE_LOCAL ? { host: hostname, port: m[2], secure: false } : null;
-  }
-  if (/^(127\.|10\.|0\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(hostname)) {
-    return ALLOW_INSECURE_LOCAL ? { host: hostname, port: m[2], secure: false } : null;
-  }
-  if (!hostname.includes('.')) return null;
-  return { host: hostname, port: m[2], secure: true };
+  const host = m[1].toLowerCase();
+  const local = host === 'localhost' || host.endsWith('.localhost') || /^(127\.|10\.|0\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(host);
+  if (local) return allowInsecureLocal ? { host, port: Number(m[2]) || 80, secure: false } : null;
+  return host.includes('.') ? { host, port: Number(m[2]) || 443, secure: true } : null;
 }
 
-function copyRequestHeaders(req) {
+function sendJson(res, status, body, headers = {}) {
+  if (res.destroyed) return;
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+  res.end(JSON.stringify(body));
+}
+
+const sendError = (res, status, message, headers) => sendJson(res, status, { errors: [{ message }] }, headers);
+
+function proxy(req, res, url, target, log) {
+  const headers = {};
+  for (const name of REQUEST_HEADERS) if (req.headers[name]) headers[name] = req.headers[name];
+  const started = Date.now();
+  const label = `${req.method} ${url.pathname}${url.search.slice(0, 60)}`;
+  let upstream = null;
+  let answered = false;
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    upstream.destroy(new Error('Canvas 太久没有回应'));
+  }, TOTAL_TIMEOUT);
+  // 浏览器不等了（切走页面、退出登录），就别让请求空转
+  res.on('close', () => {
+    clearTimeout(timer);
+    upstream.destroy();
+  });
+
+  const attempt = (retried) => {
+    upstream = (target.secure ? https : http).request({
+      hostname: target.host,
+      port: target.port,
+      path: url.pathname + url.search,
+      method: req.method,
+      headers,
+      agent: target.secure && !retried ? keepAlive : false,
+      lookup: cachedLookup,
+    });
+    const connectTimer = setTimeout(() => upstream.destroy(new Error('连接超时')), CONNECT_TIMEOUT);
+    const connected = () => clearTimeout(connectTimer);
+    upstream.on('socket', (socket) => {
+      if (socket.connecting) socket.once('connect', connected);
+      else connected();
+    });
+    upstream.on('close', connected);
+
+    upstream.on('response', (up) => {
+      answered = true;
+      clearTimeout(timer);
+      const took = Date.now() - started;
+      log(`${label} → ${up.statusCode} (${took}ms)${took > 5000 ? ' ⚠️ 慢' : ''}`);
+      if (up.statusCode >= 300 && up.statusCode < 400) {
+        up.resume();
+        sendError(res, 502, 'Canvas 返回了重定向。请把学校 Canvas 地址换成跳转之后的最终地址。');
+        return;
+      }
+      const out = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox' };
+      for (const name of RESPONSE_HEADERS) if (up.headers[name]) out[name] = up.headers[name];
+      res.writeHead(up.statusCode, out);
+      pipeline(up, res, () => {}); // 中途断开时两头都会关掉，浏览器那边会报网络错误
+    });
+
+    upstream.on('error', (err) => {
+      if (answered || res.destroyed) return;
+      // 常见于复用了被服务器关掉的空闲连接：换一条新连接再试一次
+      if (!retried && !timedOut) {
+        log(`重试 ${label}：${err.message}`);
+        attempt(true);
+        return;
+      }
+      log(`失败 ${label}：${err.message}`);
+      sendError(res, timedOut ? 504 : 502, timedOut ? 'Canvas 太久没有回应，请稍后再试。' : `连接 Canvas 失败：${err.message}`);
+    });
+    upstream.end();
+  };
+  attempt(false);
+}
+
+/* ---------- 网页文件 ---------- */
+
+/** 安全响应头只写一份，在 public/_headers：线上由 Cloudflare 读，本地照着加 */
+function readHeadersFile(dir) {
   const out = {};
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (HOP_BY_HOP.has(key.toLowerCase())) continue;
-    if (key.toLowerCase() === 'x-canvas-host') continue;
-    if (key.toLowerCase() === 'origin' || key.toLowerCase() === 'referer') continue;
-    out[key] = value;
+  for (const line of fs.readFileSync(path.join(dir, '_headers'), 'utf8').split('\n')) {
+    const m = line.match(/^\s+([\w-]+):\s*(.+?)\s*$/);
+    if (m) out[m[1].toLowerCase()] = m[2];
   }
   return out;
 }
 
-const PASS_RESPONSE_HEADERS = new Set([
-  'content-type', 'content-encoding', 'content-disposition', 'link', 'location',
-  'x-rate-limit-remaining', 'x-rate-limit-absolute', 'retry-after', 'www-authenticate',
-  'last-modified', 'etag',
-]);
-
-async function proxy(req, res, url, attempt = 0, cachedBody) {
-  const target = parseCanvasHost(req.headers['x-canvas-host'] || FIXED_CANVAS_HOST);
-  if (!target) {
-    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({
-      errors: [{ message: '没有可用的 Canvas 域名，请在网页里填写学校 Canvas 地址（如 https://canvas.ubc.ca）。' }],
-    }));
-    return;
-  }
-
-  let body = cachedBody;
-  if (body === undefined) {
-    const bodyChunks = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > MAX_BODY) {
-        res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ errors: [{ message: '请求体过大。' }] }));
-        return;
-      }
-      bodyChunks.push(chunk);
-    }
-    body = bodyChunks.length ? Buffer.concat(bodyChunks) : undefined;
-  }
-
-  const upstreamPath = `${url.pathname}${url.search}`;
-  const headers = copyRequestHeaders(req);
-  if (body) headers['content-length'] = String(body.length);
-
-  const started = Date.now();
-  const transport = target.secure ? https : http;
-  const options = {
-    hostname: target.host,
-    port: target.port || (target.secure ? 443 : 80),
-    path: upstreamPath,
-    method: req.method,
-    headers,
-    timeout: attempt === 0 ? 15000 : 30000,
-    agent: target.secure && attempt === 0 ? upstreamAgent : false,
-    lookup: cachedLookup,
-    family: 4,
-  };
-
-  let finished = false;
-  // 硬超时：即使请求还在连接池里排队也会被放弃，避免一个慢请求把后面全堵住
-  const hardTimer = setTimeout(() => {
-    upstream.destroy(new Error('上游超时'));
-  }, attempt === 0 ? 20000 : 30000);
-
-  const upstream = transport.request(options, (up) => {
-    const outHeaders = {};
-    for (const [key, value] of Object.entries(up.headers)) {
-      if (PASS_RESPONSE_HEADERS.has(key.toLowerCase())) outHeaders[key] = value;
-    }
-    outHeaders['cache-control'] = 'no-store';
-    res.writeHead(up.statusCode || 502, outHeaders);
-    up.pipe(res);
-    up.on('end', () => {
-      finished = true;
-      clearTimeout(hardTimer);
-      const took = Date.now() - started;
-      log(`${req.method} ${url.pathname}${url.search.slice(0, 60)} → ${up.statusCode} (${took}ms)${took > 5000 ? ' ⚠️ 慢' : ''}`);
-    });
-    // 浏览器先超时断开时，别再让上游请求空转
-    res.on('close', () => {
-      if (!finished) upstream.destroy();
-    });
-  });
-
-  upstream.on('timeout', () => {
-    upstream.destroy(new Error('上游超时'));
-  });
-  upstream.on('close', () => clearTimeout(hardTimer));
-  upstream.on('error', (err) => {
-    // 第一次失败（常见于复用了被服务器关掉的空闲连接）换新连接重试一次
-    if (!res.headersSent && !res.destroyed && attempt < 1) {
-      clearTimeout(hardTimer);
-      log(`代理重试 ${req.method} ${url.pathname}: ${err.message}`);
-      proxy(req, res, url, attempt + 1, body);
-      return;
-    }
-    clearTimeout(hardTimer);
-    log(`代理失败 ${req.method} ${url.pathname}: ${err.message}`);
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({
-      errors: [{ message: `连接 Canvas 失败：${err.message}` }],
-    }));
-  });
-
-  if (body) upstream.write(body);
-  upstream.end();
-}
-
-async function serveStatic(req, res, url) {
+function serveStatic(req, res, url, dir, pageHeaders) {
   let pathname;
   try {
     pathname = decodeURIComponent(url.pathname);
@@ -241,106 +174,106 @@ async function serveStatic(req, res, url) {
     res.writeHead(400).end('Bad request');
     return;
   }
-  if (pathname === '/') pathname = '/index.html';
+  // 单页应用：不带扩展名的路径都给首页
+  if (!path.extname(pathname)) pathname = '/index.html';
 
-  const filePath = path.resolve(PUBLIC_DIR, `.${pathname}`);
-  if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
-    res.writeHead(403).end('Forbidden');
-    return;
-  }
-
+  const file = path.resolve(dir, `.${pathname}`);
   let data;
   try {
-    const stat = await fs.stat(filePath);
-    if (stat.isDirectory()) throw new Error('is directory');
-    data = await fs.readFile(filePath);
+    // 下划线开头的是给 Cloudflare 用的，不是网页文件
+    if (!file.startsWith(dir + path.sep) || path.basename(file).startsWith('_')) throw new Error('not public');
+    data = fs.readFileSync(file);
   } catch {
-    // 单页应用：未知路径回落到 index.html（但不要吞掉资源请求）
-    if (path.extname(pathname)) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found');
-      return;
-    }
-    try {
-      data = await fs.readFile(path.join(PUBLIC_DIR, 'index.html'));
-      pathname = '/index.html';
-    } catch {
-      res.writeHead(404).end('Not found');
-      return;
-    }
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found');
+    return;
   }
-
-  let type = MIME[path.extname(pathname).toLowerCase()] || 'application/octet-stream';
-  if (pathname === '/index.html') {
-    // 告诉前端：现在跑在本地代理模式，请求走同源 /api；
-    // 如果启动时指定了 CANVAS_HOST，顺带把学校地址预填进登录页
-    const injected = ['<script>window.__CANVAS_LITE_LOCAL__=1</script>'];
-    if (FIXED_CANVAS_HOST) {
-      const base = /^https?:\/\//i.test(FIXED_CANVAS_HOST)
-        ? FIXED_CANVAS_HOST.replace(/\/+$/, '')
-        : `https://${FIXED_CANVAS_HOST}`;
-      injected.push(`<script>window.__CANVAS_LITE_BASE__=${JSON.stringify(base).replace(/</g, '\\u003c')}</script>`);
-    }
-    const html = data.toString('utf8').replace('<!--LOCAL_SERVER-->', injected.join(''));
-    data = Buffer.from(html, 'utf8');
-  }
-
   res.writeHead(200, {
-    'content-type': type,
+    ...pageHeaders,
+    'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
     'content-length': data.length,
     'cache-control': 'no-cache',
-    'x-content-type-options': 'nosniff',
   });
   res.end(req.method === 'HEAD' ? undefined : data);
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+/* ---------- 服务 ---------- */
 
-  if (url.pathname === '/healthz') {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, canvasHost: FIXED_CANVAS_HOST || null, uptime: process.uptime() }));
-    return;
-  }
+/** options.canvasHost：固定学校地址。
+ *  后两个只给测试用 —— allowInsecureLocal：允许转发到本机的 http 服务；publicDir：换一份网页文件 */
+export function createLocalServer({ canvasHost = '', allowInsecureLocal = false, publicDir = PUBLIC_DIR, log = () => {} } = {}) {
+  const fixed = canvasHost.trim();
+  const fixedBase = fixed && (/^https?:\/\//i.test(fixed) ? fixed : `https://${fixed}`).replace(/\/+$/, '');
+  const pageHeaders = readHeadersFile(publicDir);
 
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/svc/')) {
+  return http.createServer((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+      sendError(res, 405, '本地服务仅支持读取。', { allow: 'GET, HEAD' });
       return;
     }
-    await proxy(req, res, url);
-    return;
-  }
-
-  await serveStatic(req, res, url);
-});
-
-server.listen(PORT, HOST, () => {
-  const shown = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
-  console.log('');
-  console.log('  Canvas Lite 已启动');
-  console.log(`  本机打开：http://${shown}:${PORT}`);
-  if (HOST === '0.0.0.0') {
-    for (const list of Object.values(os.networkInterfaces())) {
-      for (const item of list || []) {
-        if (item.family === 'IPv4' && !item.internal) {
-          console.log(`  同一 Wi-Fi 下：http://${item.address}:${PORT}`);
-        }
-      }
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      res.writeHead(400).end('Bad request');
+      return;
     }
-  }
-  warmUpHost(FIXED_CANVAS_HOST);
-  console.log('');
-  if (!FIXED_CANVAS_HOST) {
-    console.log('  提示：在网页里填写学校 Canvas 地址即可，无需重启。');
-    console.log('');
-  }
-});
 
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`端口 ${PORT} 已被占用，换一个：PORT=8788 node server/server.mjs`);
-  } else {
-    console.error(err);
-  }
-  process.exit(1);
-});
+    if (url.pathname === '/healthz') {
+      sendJson(res, 200, { ok: true, uptime: process.uptime() });
+      return;
+    }
+    if (!url.pathname.startsWith('/api/')) {
+      serveStatic(req, res, url, publicDir, pageHeaders);
+      return;
+    }
+    // 登录页来问有没有指定学校，好把地址填上
+    if (url.pathname === '/api/canvas-lite') {
+      sendJson(res, 200, { canvas: fixedBase || null });
+      return;
+    }
+    if (!url.pathname.startsWith('/api/v1/')) {
+      sendError(res, 404, '没有这个接口。');
+      return;
+    }
+
+    const asked = req.headers['x-canvas-host'];
+    const target = parseCanvasHost(fixed || asked, allowInsecureLocal);
+    if (!target) {
+      sendError(res, 400, '没有可用的 Canvas 域名，请在网页里填写学校 Canvas 地址（如 https://canvas.example.edu）。');
+      return;
+    }
+    const wanted = asked ? parseCanvasHost(asked, allowInsecureLocal) : target;
+    if (!wanted || wanted.host !== target.host || wanted.port !== target.port) {
+      sendError(res, 400, '登录页的 Canvas 地址必须与启动时指定的 CANVAS_HOST 一致。');
+      return;
+    }
+    proxy(req, res, url, target, log);
+  });
+}
+
+function main() {
+  const port = Number(process.env.PORT || 8787);
+  const host = process.env.HOST || '127.0.0.1';
+  const canvasHost = (process.env.CANVAS_HOST || '').trim();
+  const log = (text) => console.log(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${text}`);
+
+  const server = createLocalServer({ canvasHost, allowInsecureLocal: process.env.ALLOW_INSECURE_LOCAL === '1', log });
+  server.listen(port, host, () => {
+    console.log(`\n  Canvas Lite 已启动\n  本机打开：http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`);
+    if (host === '0.0.0.0') {
+      Object.values(os.networkInterfaces()).flat().filter((item) => item && item.family === 'IPv4' && !item.internal)
+        .forEach((item) => console.log(`  同一 Wi-Fi 下：http://${item.address}:${port}`));
+    }
+    console.log(canvasHost ? '' : '\n  提示：在网页里填写学校 Canvas 地址即可，无需重启。\n');
+    // 提前解析一次域名，登录时的第一个请求就不用等
+    const target = parseCanvasHost(canvasHost);
+    if (target) cachedLookup(target.host, { all: true }, (err) => { if (err) log(`DNS 预解析失败 ${target.host}：${err.message}`); });
+  });
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') console.error(`端口 ${port} 已被占用，换一个：PORT=8788 node server/server.mjs`);
+    else console.error(err);
+    process.exit(1);
+  });
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

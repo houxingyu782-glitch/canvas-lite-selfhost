@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach, mock } from 'node:test';
 
-globalThis.__CANVAS_LITE_SAME_ORIGIN__ = 1;
 await import('../public/js/api.js');
 const API = globalThis.CanvasAPI;
 const PROFILE = '/api/v1/users/self/profile';

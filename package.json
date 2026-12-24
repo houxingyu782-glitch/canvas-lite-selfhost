@@ -1,13 +1,16 @@
 {
   "name": "canvas-lite",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "private": true,
   "description": "用个人 API 令牌访问 Canvas 的轻量网页客户端",
   "type": "module",
   "scripts": {
     "start": "node server/server.mjs",
     "mock": "node test/mock-canvas.mjs",
-    "test": "node --test test/pages-proxy.test.mjs test/grades.test.mjs && node test/e2e.mjs",
+    "test": "node --test test/*.test.mjs && node test/e2e.mjs",
+    "test:unit": "node --test test/*.test.mjs",
+    "test:e2e": "node test/e2e.mjs",
+    "stamp": "node scripts/stamp.mjs",
     "icons": "node test/make-icons.mjs"
   },
   "devDependencies": {

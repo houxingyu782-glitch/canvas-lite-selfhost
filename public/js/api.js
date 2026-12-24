@@ -45,11 +45,6 @@
     return value.replace(/\/+$/, '');
   }
 
-  function isLocalServer() {
-    // 本地代理，或部署在带同源 /api 代理的静态站点（Cloudflare Pages）
-    return !!global.__CANVAS_LITE_LOCAL__ || !!global.__CANVAS_LITE_SAME_ORIGIN__;
-  }
-
   /** 存的是什么就用什么；别的标签页改过之后再读一次也走这里 */
   function loadConfig() {
     let saved = null;
@@ -93,8 +88,6 @@
 
   function buildUrl(path, query) {
     const clean = path.startsWith('/') ? path : '/' + path;
-    // 本地服务和 Pages 代理是同源的，写相对地址就行
-    const base = config.proxyUrl || (isLocalServer() ? '' : canvasOrigin());
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query || {})) {
       if (value === undefined || value === null || value === '') continue;
@@ -102,7 +95,8 @@
       else params.append(key, String(value));
     }
     const qs = params.toString();
-    return base + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
+    // 本地服务和 Cloudflare Pages 都自带同源代理，写相对地址就行；另外填了代理地址的走那边
+    return config.proxyUrl + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
   }
 
   /* ---------------- 发请求 ---------------- */
@@ -125,7 +119,7 @@
   /** 发一次请求，返回 { status, ok, headers, text }；连不上、超时、被取消都抛 ApiError */
   async function send(url) {
     const headers = { Authorization: `Bearer ${config.token}`, Accept: 'application/json' };
-    if (isLocalServer() && !config.proxyUrl) headers['X-Canvas-Host'] = config.baseUrl;
+    if (!config.proxyUrl) headers['X-Canvas-Host'] = config.baseUrl;
 
     const { signal } = session;
     const controller = new AbortController();
@@ -327,11 +321,20 @@
 
   /** 登录时验证令牌。地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
   async function testConnection() {
-    const profile = await getOne(PROFILE_PATH);
-    if (!profile || typeof profile !== 'object' || profile.id == null) {
-      throw new ApiError('这个地址返回的不是 Canvas 数据，请检查学校 Canvas 地址。', { kind: 'badresponse' });
-    }
+    const wrongAddress = () => new ApiError('在这个地址没有找到 Canvas，请检查学校 Canvas 地址。', { kind: 'badresponse' });
+    const profile = await getOne(PROFILE_PATH).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
+    if (!profile || typeof profile !== 'object' || profile.id == null) throw wrongAddress();
     return profile;
+  }
+
+  /** 这个站点配的是哪所学校（两个代理都会回答），登录页拿来预填。问不到就返回空，让用户自己填 */
+  async function siteCanvas() {
+    try {
+      const res = await fetch('/api/canvas-lite', { cache: 'no-store' });
+      return normalizeBaseUrl((await res.json()).canvas);
+    } catch (e) {
+      return '';
+    }
   }
 
   global.CanvasAPI = {
@@ -339,7 +342,6 @@
     config,
     ApiError,
     isConfigured,
-    isLocalServer,
     canvasOrigin,
     normalizeBaseUrl,
     normalizeProxyUrl,
@@ -351,6 +353,7 @@
 
     // 下面这些直接返回资源对象，页面层不关心分页和响应包装
     testConnection,
+    siteCanvas,
     allAnnouncements,
     modules,
 

@@ -46,10 +46,12 @@
   const PREFS_KEY = 'canvas-lite.prefs.v2';
   const SEEN_KEY = 'canvas-lite.seen.v1';
   const SCROLL_KEY = 'canvas-lite.scroll';
+  const UPDATED_KEY = 'canvas-lite.updated';
 
   const state = {
     entry: '', // 当前这条历史记录的编号，记滚动位置用
     renderedUrl: null,
+    touched: false, // 打开以后有没有动过
     returnTo: null, // 登录后回到原来想看的那一页
     prefill: null,
     setupNotice: '',
@@ -619,7 +621,11 @@
     try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(Array.from(scrollMemo).slice(-50))); } catch (e) { /* 忽略 */ }
   });
   // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去
-  ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => { want.page = 0; want.panel = 0; }, { passive: true }));
+  ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
+    state.touched = true;
+    want.page = 0;
+    want.panel = 0;
+  }, { passive: true }));
 
   /* ============================ 画页面 ============================ */
 
@@ -705,7 +711,10 @@
     window.scrollTo(0, 0);
     want.page = scroll;
     applyScroll();
-    if (matched.view === setupView) return void $('#f-token').focus();
+    if (matched.view === setupView) {
+      $('#f-token').focus();
+      return void prefillAddress();
+    }
     // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上
     if (document.activeElement === document.body) app.focus({ preventScroll: true });
     prefetchSoon();
@@ -814,10 +823,7 @@
 
   function errorHint(err) {
     if (err.kind === 'rate') return 'Canvas 对每个账号每 10 分钟有请求上限，等几分钟再刷新即可。';
-    if (err.kind === 'network') {
-      if (navigator.onLine === false) return '现在没有网络，连上以后会自动重试。';
-      return API.isLocalServer() || config.proxyUrl ? '' : '这个网址没有配套的代理，浏览器不能直接读取 Canvas。请用本地服务或 Cloudflare Pages 部署的地址打开。';
-    }
+    if (err.kind === 'network' && navigator.onLine === false) return '现在没有网络，连上以后会自动重试。';
     if (err.kind === 'broken') return '可以刷新页面试试；一直这样的话，到「设置」里清除本地缓存。';
     return '';
   }
@@ -918,8 +924,7 @@
         state.renderedUrl = location.href;
       } catch (e) { /* 老浏览器忽略 */ }
     }
-    const serverBase = API.normalizeBaseUrl(window.__CANVAS_LITE_BASE__ || '');
-    const prefillBase = (state.prefill && state.prefill.base) || config.baseUrl || serverBase || '';
+    const prefillBase = (state.prefill && state.prefill.base) || config.baseUrl || '';
     const prefillProxy = (state.prefill && state.prefill.proxy) || config.proxyUrl || '';
 
     return {
@@ -941,7 +946,6 @@
           <form class="card setup-form" id="setup-form" novalidate>
             <h2>连接你的 Canvas</h2>
             ${state.setupNotice ? `<div class="note note-warn" role="alert">${icon('alert')}<span>${esc(state.setupNotice)}</span></div>` : ''}
-            ${window.__CANVAS_LITE_LOCAL__ ? `<div class="note note-ok">${icon('check')}<span>本地代理模式：请求经由本机转发，不受跨域限制。</span></div>` : ''}
             <label class="field">
               <span class="field-label">学校 Canvas 地址</span>
               <input class="input" id="f-base" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
@@ -978,6 +982,13 @@
         </section>
       </div>`,
     };
+  }
+
+  /** 站点配好了学校的话，地址不用用户自己填 */
+  async function prefillAddress() {
+    const address = await API.siteCanvas();
+    const input = $('#f-base');
+    if (address && input && !input.value) input.value = address;
   }
 
   async function submitSetup() {
@@ -1803,7 +1814,7 @@
     const theme = config.theme || 'auto';
     const feed = calendarFeedUrl(profile);
     const zone = profile && profile.time_zone;
-    const via = config.proxyUrl ? '云端代理' : window.__CANVAS_LITE_LOCAL__ ? '本机代理' : API.isLocalServer() ? '网站自带的代理' : '直连';
+    const via = config.proxyUrl ? '云端代理' : /^(localhost|127\.|10\.|192\.168\.)/.test(location.hostname) ? '本机代理' : '网站自带的代理';
 
     return {
       title: '设置',
@@ -1836,7 +1847,7 @@
               <span class="setting-label">清除本地缓存</span><span class="setting-value">${icon('refresh')}</span>
             </button>
             <button class="setting-row as-button" data-action="hard-reload" type="button">
-              <span class="setting-label">强制更新到最新版</span><span class="setting-value">v${VERSION} ${icon('refresh')}</span>
+              <span class="setting-label">${update.ready ? '新版本下载好了，点这里换上' : '强制更新到最新版'}</span><span class="setting-value">v${VERSION} ${icon('refresh')}</span>
             </button>
           </div>
         </section>
@@ -2603,7 +2614,11 @@
 
   /* ---------- 前后台、网络、多个标签页 ---------- */
 
-  document.addEventListener('visibilitychange', renewVisible);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return void applyUpdate();
+    checkUpdate(); // 装到桌面的应用能在后台待好几天，回来时看看有没有新版本
+    renewVisible();
+  });
 
   window.addEventListener('online', () => {
     root.classList.remove('is-offline');
@@ -2658,11 +2673,45 @@
     ['canvas-lite.cache.v3', 'canvas-lite.cache.v2', 'canvas-lite.snapshot.v1'].forEach((key) => localStorage.removeItem(key));
   } catch (e) { /* 忽略 */ }
 
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+  /* ---------- 应用更新 ---------- */
+
+  // 应用文件存在本机（sw.js），打开时不等网络。新版本在后台下载好、换上去以后，要刷新一次才用得上：
+  // 刚打开还没动过，或者切到后台时悄悄刷新；正用着的时候不打断。
+  const update = { ready: false, checkedAt: 0 };
+
+  function applyUpdate() {
+    if (!update.ready) return;
+    const justOpened = !state.touched && performance.now() < 15000;
+    // 登录页填到一半常常要切出去复制令牌，不能趁那时候刷新
+    if (!justOpened && !(document.hidden && base.view !== setupView)) return;
+    try {
+      const last = Number(sessionStorage.getItem(UPDATED_KEY)) || 0;
+      if (Date.now() - last < MIN) return; // 万一服务器每次给的都不一样，别没完没了地刷新
+      sessionStorage.setItem(UPDATED_KEY, String(Date.now()));
+    } catch (e) { return; }
+    location.reload();
+  }
+
+  async function checkUpdate() {
+    if (!navigator.serviceWorker || Date.now() - update.checkedAt < 60 * MIN) return;
+    update.checkedAt = Date.now();
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) await reg.update();
+    } catch (e) { /* 没网，下次再说 */ }
+  }
+
+  if (navigator.serviceWorker) {
+    let controlled = !!navigator.serviceWorker.controller; // 第一次安装不算更新
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      update.ready = controlled;
+      controlled = true;
+      if (update.ready && base.view === meView) paintBase();
+      applyUpdate();
+    });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
-        .then((reg) => reg.update().catch(() => {}))
-        .catch(() => { /* 离线能力可选 */ });
+      update.checkedAt = Date.now(); // 注册的时候浏览器自己会检查一遍
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { /* 离线能力可选 */ });
     });
   }
 
