@@ -133,8 +133,7 @@ export async function course(t) {
   const webcalHref = await page.getAttribute('a[href^="webcal://"]', 'href');
   t.ok(webcalHref === 'webcal://canvas.example.edu/feeds/calendars/user_demo1234.ics', '日历订阅链接转成 webcal 可点击');
   await page.click('[data-action="copy-ics"]');
-  await page.waitForSelector('.toast.show', { timeout: 5000 });
-  t.ok((await page.textContent('.toast')).includes('订阅链接'), '复制订阅链接后有提示');
+  t.ok(await t.appears(page, '.toast.show', '订阅链接'), '复制订阅链接后有提示');
   await page.click('[data-action="theme"][data-value="dark"]');
   t.ok((await page.getAttribute('html', 'data-theme')) === 'dark', '切换到深色模式');
   await page.goto(`${site.app}/#/home`);
