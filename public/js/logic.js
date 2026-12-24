@@ -24,6 +24,12 @@
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
+  /** 排序用的时间数字；没写时间或者写坏了，就当成 missing */
+  function timeOf(value, missing = 0) {
+    const d = parseDate(value);
+    return d ? d.getTime() : missing;
+  }
+
   /** 某天的零点，再往后数 n 天。夏令时切换那天不是 24 小时，所以按日历加，不能加毫秒 */
   function addDays(d, n) {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
@@ -232,6 +238,11 @@
     return { code: code || '', name };
   }
 
+  /** 前 n 个字。直接用 slice 会把表情、生僻字切成半个，变成乱码 */
+  function firstChars(text, n) {
+    return Array.from(String(text || '')).slice(0, n).join('');
+  }
+
   /** 简短课程代码：「CS 101」「AMME2262」 */
   function courseCode(course) {
     if (!course) return '';
@@ -239,10 +250,10 @@
     const code = String(title.code || '').trim();
     if (code) {
       const first = code.split(/_|\s{2,}|\s(?=[A-Z]{2,}\d)/)[0];
-      return (first || code).slice(0, 14);
+      return firstChars(first || code, 14);
     }
     const m = String(title.name || '').match(/^[A-Z]{2,}\s?\d{3,4}[A-Z]?/);
-    return m ? m[0] : String(title.name || '').slice(0, 10);
+    return m ? m[0] : firstChars(title.name, 10);
   }
 
   function courseGrade(course) {
@@ -313,7 +324,7 @@
       if (known) known.done = known.done || item.done;
       else map.set(key, { title: item.title, dueAt: item.dueAt, done: item.done });
     });
-    return Array.from(map.values()).filter((x) => !x.done).sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
+    return Array.from(map.values()).filter((x) => !x.done).sort((a, b) => timeOf(a.dueAt) - timeOf(b.dueAt));
   }
 
   /* ---------- 「今天」时间线 ---------- */
@@ -332,6 +343,8 @@
 
   /** 过期超过这么久的就不再提醒 */
   const PAST_WINDOW = 14 * DAY;
+  /** 没有日期的排在最后 */
+  const NO_DATE = Number.MAX_SAFE_INTEGER;
 
   /** 某个时刻在另一个时区是几月几号；返回本机时区里那一天的零点。认不出时区就返回空 */
   function dayInZone(d, timeZone) {
@@ -459,11 +472,7 @@
       item.day = start ? startOfDay(item.ongoing ? now : start) : null;
       list.push(item);
     });
-    list.sort((a, b) => {
-      if (!a.dueAt || !b.dueAt) return (a.dueAt ? 0 : 1) - (b.dueAt ? 0 : 1);
-      return new Date(a.dueAt) - new Date(b.dueAt);
-    });
-    return list;
+    return list.sort((a, b) => timeOf(a.dueAt, NO_DATE) - timeOf(b.dueAt, NO_DATE));
   }
 
   /* ---------- 公告 ---------- */
@@ -484,7 +493,7 @@
   }
 
   function newestFirst(list) {
-    return list.slice().sort((a, b) => new Date(b.postedAt || 0) - new Date(a.postedAt || 0));
+    return list.slice().sort((a, b) => timeOf(b.postedAt) - timeOf(a.postedAt));
   }
 
   /* ---------- 数字与文件 ---------- */
@@ -537,6 +546,7 @@
     HOUR,
     present,
     parseDate,
+    timeOf,
     addDays,
     startOfDay,
     dayDiff,
@@ -558,6 +568,7 @@
     assignmentStatus,
     isQuiz,
     splitCourseTitle,
+    firstChars,
     courseCode,
     courseGrade,
     sortCourses,

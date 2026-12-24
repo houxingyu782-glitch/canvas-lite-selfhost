@@ -16,8 +16,8 @@
 
   const API = window.CanvasAPI;
   const {
-    parseDate, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
-    present, submissionState, gradeLabel, assignmentStatus, isQuiz, splitCourseTitle, courseCode, courseGrade, sortCourses, courseColorIndex, currentTerm, upcomingWork,
+    parseDate, timeOf, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
+    present, submissionState, gradeLabel, assignmentStatus, isQuiz, splitCourseTitle, firstChars, courseCode, courseGrade, sortCourses, courseColorIndex, currentTerm, upcomingWork,
     buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta,
   } = window.CanvasLogic;
   const { computeCourseGrade } = window.CanvasGrades;
@@ -152,7 +152,7 @@
     const px = size || 36;
     const url = profile && !/avatar-50\.png/.test(profile.avatar_url || '') ? safeUrl(profile.avatar_url, API.canvasOrigin()) : '';
     if (url && !badAvatars.has(url)) return `<img class="avatar-img" src="${esc(url)}" alt="" width="${px}" height="${px}" loading="lazy" referrerpolicy="no-referrer">`;
-    const text = profile ? fullName(profile).trim().slice(0, 1).toUpperCase() : '';
+    const text = profile ? firstChars(fullName(profile).trim(), 1).toUpperCase() : '';
     return `<span class="avatar-fallback" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.42)}px">${esc(text || 'C')}</span>`;
   }
 
@@ -272,6 +272,7 @@
 
   const store = window.CanvasStore.createStore({
     storage: (() => { try { return window.localStorage; } catch (e) { return null; } })(),
+    keep: [DATA.profile, DATA.courses, DATA.planner, DATA.todo, DATA.feed].map((source) => source.key),
     onChange: dataChanged,
     onAuthError: sessionExpired,
   });
@@ -1788,7 +1789,7 @@
     const recent = rows.flatMap(({ c, groups }) => (groups.data ? groups.data.flatMap((g) => present(g.assignments)) : peek(DATA.assignments(c.id)) || [])
       .filter((a) => a.submission && a.submission.score != null && !submissionState(a.submission).missing)
       .map((a) => ({ a, c, at: a.submission.graded_at || a.submission.submitted_at || a.due_at })))
-      .sort((x, y) => new Date(y.at || 0) - new Date(x.at || 0)).slice(0, 8);
+      .sort((x, y) => timeOf(y.at) - timeOf(x.at)).slice(0, 8);
 
     return {
       title: '成绩',
@@ -2034,7 +2035,7 @@
   function assignmentDetail({ params: [courseId, id], use, peek }) {
     const res = use(DATA.assignment(courseId, id));
     peek(DATA.assignments(courseId));
-    // 完整内容没到之前，先用列表里的那一条垫着（少了评语和评分细则）
+    // 完整内容没到之前，先用手上的那一条垫着：作业列表里的少了评语，成绩分组里的连作业说明也没有
     const a = res.data || cachedAssignment(courseId, id);
     const href = canvasHref((a && a.html_url) || `/courses/${courseId}/assignments/${id}`);
     if (!a) return { title: '作业', href, html: show(res, () => '', 'panel') };
@@ -2049,7 +2050,9 @@
 
     const rubric = rubricHtml(a);
     const feedback = `${commentsHtml(sub)}${submittedHtml(sub, courseId)}`;
-    const task = `${a.description || !a.locked_for_user ? richText(a.description, courseId, '老师没有写作业说明。') : ''}${fileList(a.attachments)}`;
+    const noTask = !res.data && a.description === undefined;
+    const task = noTask ? (isLoading(res) ? '<div class="sk sk-block" aria-busy="true"></div>' : '')
+      : `${a.description || !a.locked_for_user ? richText(a.description, courseId, '老师没有写作业说明。') : ''}${fileList(a.attachments)}`;
     const marked = sub.score != null || !!sub.rubric_assessment;
 
     return {
@@ -2057,7 +2060,7 @@
       href,
       html: `
         ${staleNote(res)}
-        ${!res.data && res.error ? warnNote('partial', '没能取到最新内容，评语和评分细则可能看不到。') : ''}
+        ${!res.data && res.error ? warnNote('partial', noTask ? '没能取到作业说明、评语和评分细则。' : '没能取到最新内容，评语和评分细则可能看不到。') : ''}
         <div class="chips">${chip(st.tone, st.label)}${sub.late ? chip('warn', '迟交') : ''}${chip('muted', pointsText(a.points_possible))}${a.group_category_id ? chip('muted', '小组作业') : ''}${a.peer_reviews ? chip('muted', '有互评') : ''}</div>
         <h1 tabindex="-1">${esc(a.name)}</h1>
         <dl class="facts">

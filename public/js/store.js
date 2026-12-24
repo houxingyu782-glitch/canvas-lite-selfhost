@@ -16,7 +16,8 @@
   const DENIED = new Set(['forbidden', 'notfound']);
   const MAX_PARALLEL = 4; // Canvas 按同时进行的请求预扣额度，开太多会被限流
 
-  function createStore({ storage, limit = LIMIT, onChange = () => {}, onAuthError = () => {} }) {
+  /** keep：打开应用马上要用的那几份（key 列表），存满时不给别的让位 */
+  function createStore({ storage, limit = LIMIT, keep = [], onChange = () => {}, onAuthError = () => {} }) {
     const memory = new Map(); // key → { at, data }，null 表示查过了、没有
     const failures = new Map(); // key → { at, error }，最近一次没取到的原因
     const inflight = new Map(); // key → Promise
@@ -57,10 +58,12 @@
       const index = listSaved();
       index.delete(key);
       const oldestFirst = Array.from(index).sort((a, b) => a[1].at - b[1].at).map(([name]) => name);
+      const spare = oldestFirst.filter((name) => !keep.includes(name));
+      if (keep.includes(key)) spare.push(...oldestFirst.filter((name) => keep.includes(name)));
       let total = text.length;
       index.forEach((item) => { total += item.size; });
-      while (total > limit && oldestFirst.length) {
-        const name = oldestFirst.shift();
+      while (total > limit && spare.length) {
+        const name = spare.shift();
         total -= index.get(name).size;
         forget(name);
       }
@@ -71,8 +74,8 @@
           index.set(key, { at, size: text.length });
           return undefined;
         } catch (e) {
-          if (!oldestFirst.length) return void forget(key);
-          forget(oldestFirst.shift());
+          if (!spare.length) return void forget(key);
+          forget(spare.shift());
         }
       }
     }
