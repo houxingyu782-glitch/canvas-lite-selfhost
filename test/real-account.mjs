@@ -200,6 +200,12 @@ async function main() {
   await page.waitForSelector('.profile-card', { timeout: 20000 });
   record('设置页', true, (await page.textContent('.profile-name')).trim());
 
+  // 令牌到期日：有的学校不让查，那就不显示，也不算错
+  await page.waitForFunction(() => localStorage.getItem('canvas-lite.data.expiry'), null, { timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(200);
+  const expiry = page.locator('.setting-row', { hasText: '令牌到期' });
+  record('令牌到期日', true, await expiry.count() ? (await expiry.innerText()).replace(/\s+/g, ' ') : '查不到，设置里不显示');
+
   // 日历订阅：真实账号的 profile 里应当带 calendar.ics。
   // 这个地址等于日历的钥匙，只判断有没有、不打印内容。
   const meText = await page.textContent('#app');

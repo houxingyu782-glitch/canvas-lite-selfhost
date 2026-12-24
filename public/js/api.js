@@ -337,6 +337,26 @@
     return list;
   }
 
+  /** 这个文件地址要登录 Canvas 才打得开吗：地址里没带钥匙（verifier）的就是。别的域名的都带着签名，不用 */
+  function needsLogin(url) {
+    try {
+      const { origin, searchParams } = new URL(url, canvasOrigin() || undefined);
+      return origin === canvasOrigin() && !searchParams.has('verifier');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 临时签名的文件地址：不用登录 Canvas 也打得开，过一阵子失效 */
+  const signedUrl = async (fileId) => (await getOne(`/api/v1/files/${fileId}/public_url`) || {}).public_url || '';
+
+  /** 文件信息。Canvas 说过要把下载地址里的钥匙去掉（2026 年改了几次日期，还没定），到时候换成临时签名的地址 */
+  async function file(fileId) {
+    const info = await getOne(`/api/v1/files/${fileId}`);
+    if (info && info.url && needsLogin(info.url)) info.url = (await signedUrl(fileId).catch(() => '')) || info.url;
+    return info;
+  }
+
   /** 现在用的令牌哪天到期（学生自己生成的，Canvas 规定最长 120 天，学校可能更短）。
    *  返回 { known, at }：at 是 null 表示不会过期；known 为假表示问不到，或者认不出是哪一个 */
   async function tokenExpiry() {
@@ -393,6 +413,9 @@
     siteCanvas,
     allAnnouncements,
     modules,
+    file,
+    needsLogin,
+    signedUrl,
     tokenExpiry,
 
     profile: () => getOne(PROFILE_PATH),
@@ -446,8 +469,6 @@
 
     announcement: (courseId, topicId) => getOne(`/api/v1/courses/${courseId}/discussion_topics/${topicId}`),
 
-    // 文件元数据里带一个签名下载地址，浏览器可直接下载，不用再登 Canvas
-    file: (fileId) => getOne(`/api/v1/files/${fileId}`),
 
     frontPage: (courseId) => getOne(`/api/v1/courses/${courseId}/front_page`),
 

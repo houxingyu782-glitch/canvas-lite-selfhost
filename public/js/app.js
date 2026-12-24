@@ -926,13 +926,22 @@
   }
 
   /** 附件列表：作业的附件、自己交的文件、公告的附件 */
+  /** 附件链接的属性。地址要登录 Canvas 才打得开的，改成点的时候再去取一个能直接下载的 */
+  function fileAttrs(url) {
+    const href = linkHref(url);
+    if (!href) return '';
+    const target = API.needsLogin(href) ? internalTarget(href, API.canvasOrigin()) : null;
+    const how = target && target.kind === 'file' ? `data-internal="1" data-kind="file" data-id="${target.id}"` : 'target="_blank" rel="noopener"';
+    return `href="${esc(href)}" ${how}`;
+  }
+
   function fileList(files) {
     const rows = (files || []).filter(Boolean).map((f) => {
-      const href = linkHref(f.url);
+      const attrs = fileAttrs(f.url);
       const name = f.display_name || f.filename || '附件';
       const inner = `<span class="row-ico">${icon('file')}</span>
         <span class="row-main"><span class="row-title">${esc(name)}</span><span class="row-meta"><span>${esc(formatFileMeta(f))}</span></span></span>`;
-      return href ? `<a class="row" href="${esc(href)}" target="_blank" rel="noopener">${inner}${icon('download', 'row-arrow')}</a>` : `<div class="row">${inner}</div>`;
+      return attrs ? `<a class="row" ${attrs}>${inner}${icon('download', 'row-arrow')}</a>` : `<div class="row">${inner}</div>`;
     });
     return rows.length ? `<div class="card list attach-list">${rows.join('')}</div>` : '';
   }
@@ -2230,8 +2239,8 @@
         // 录音、录像评语的文字部分只是一句固定的英文，换成能点的链接
         text: media ? '' : String(c.comment || '').trim(),
         files: [
-          ...(media ? [{ name: `${c.media_comment.media_type === 'video' ? '录像' : '录音'}评语`, href: media }] : []),
-          ...present(c.attachments).map((f) => ({ name: f.display_name || f.filename || '附件', href: linkHref(f.url) })),
+          ...(media ? [{ name: `${c.media_comment.media_type === 'video' ? '录像' : '录音'}评语`, attrs: fileAttrs(media) }] : []),
+          ...present(c.attachments).map((f) => ({ name: f.display_name || f.filename || '附件', attrs: fileAttrs(f.url) })),
         ],
       };
     }).filter((c) => c.text || c.files.length);
@@ -2249,8 +2258,8 @@
             ${c.at ? `<span class="comment-time">${esc(c.at)}</span>` : ''}
           </div>
           ${c.text ? `<p class="comment-body">${esc(c.text)}</p>` : ''}
-          ${c.files.length ? `<div class="comment-atts">${c.files.map((f) => (f.href
-            ? `<a class="comment-att" href="${esc(f.href)}" target="_blank" rel="noopener">${icon('file')}<span>${esc(f.name)}</span>${icon('download')}</a>`
+          ${c.files.length ? `<div class="comment-atts">${c.files.map((f) => (f.attrs
+            ? `<a class="comment-att" ${f.attrs}>${icon('file')}<span>${esc(f.name)}</span>${icon('download')}</a>`
             : `<span class="comment-att">${icon('file')}<span>${esc(f.name)}</span></span>`)).join('')}</div>` : ''}
         </div>`).join('')}
       </div>
@@ -2657,11 +2666,21 @@
   document.addEventListener('toggle', (event) => {
     if (event.target.matches('details.module')) openModules.set(event.target.id.replace('module-', ''), event.target.open);
   }, true);
-  document.addEventListener('error', (event) => {
-    if (!event.target.matches || !event.target.matches('.avatar-img') || badAvatars.has(event.target.src)) return;
-    badAvatars.add(event.target.src);
+  document.addEventListener('error', ({ target: el }) => {
+    if (!el.matches) return;
+    if (el.matches('.rich-text img')) retryImage(el);
+    if (!el.matches('.avatar-img') || badAvatars.has(el.src)) return;
+    badAvatars.add(el.src);
     paintBase();
   }, true);
+
+  /** 老师插的图片打不开：要登录 Canvas 才看得到的话，换成临时签名的地址再试一次 */
+  async function retryImage(img) {
+    const target = API.needsLogin(img.src) ? internalTarget(img.src, API.canvasOrigin()) : null;
+    if (!target || target.kind !== 'file') return;
+    const url = linkHref(await API.signedUrl(target.id).catch(() => ''));
+    if (url) img.src = url;
+  }
 
   document.addEventListener('submit', (event) => {
     if (event.target.id !== 'setup-form') return;

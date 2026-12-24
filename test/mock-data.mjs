@@ -5,7 +5,7 @@
  *   holidayData()  放假了：人还在，一门进行中的课都没有
  *   messyData()    真实账号里见得到的麻烦：没权限的课、被日期限制的课、每周同名的辅导课、
  *                  Canvas 不知道交没交的外部工具、条目多到要单独取的模块、还没开放的作业、
- *                  只给等级不给分数的课、没有空格的长网址和长文件名
+ *                  只给等级不给分数的课、没有空格的长网址和长文件名、下载地址不带钥匙的文件
  *
  * 字符串里的 {BASE} 会换成假 Canvas 自己的地址（真 Canvas 的 html_url 也是绝对地址）。
  */
@@ -321,7 +321,7 @@ export function messyData() {
       id: 8002,
       course_id: 201,
       name: 'Design Report 1',
-      description: '<p>换热器设计报告。</p><script>alert("xss")</script><p onclick="alert(1)">带计算过程。</p>',
+      description: '<p>换热器设计报告。</p><script>alert("xss")</script><p onclick="alert(1)">带计算过程。</p><p><img src="/courses/201/files/598/preview" alt="示意图"></p>',
       due_at: at(-2, 23),
       points_possible: 100,
       submission_types: ['online_upload'],
@@ -333,7 +333,13 @@ export function messyData() {
       submission: submission({
         id: 9802,
         missing: true,
-        submission_comments: [{ id: 8201, author_name: 'Tutor Lee', comment: '还没收到你的报告。<img src=x onerror=alert(1)>', created_at: at(-1, 10) }],
+        submission_comments: [{
+          id: 8201,
+          author_name: 'Tutor Lee',
+          comment: '还没收到你的报告。<img src=x onerror=alert(1)>',
+          created_at: at(-1, 10),
+          attachments: [{ id: 599, display_name: '去年的范例.pdf', url: '{BASE}/files/599/download?download_frd=1' }],
+        }],
       }),
     },
     {
@@ -406,6 +412,11 @@ export function messyData() {
       { ...course(204, 'Student Hub', 'HUB'), term: { id: 1, name: 'Default Term' }, enrollments: [{ type: 'student', role: 'StudentEnrollment' }] },
     ],
     noAnnouncements: [202],
+    // Canvas 说过要把下载地址里的钥匙（verifier）去掉，这里当作已经去掉了
+    files: {
+      598: { id: 598, display_name: '示意图.svg', filename: 'diagram.svg', 'content-type': 'image/svg+xml', size: 900, url: '{BASE}/files/598/download?download_frd=1' },
+      599: { id: 599, display_name: '大纲.pdf', filename: 'outline.pdf', 'content-type': 'application/pdf', size: 48213, url: '{BASE}/files/599/download?download_frd=1' },
+    },
     assignments: { 201: assignments },
     groups: { 201: [{ id: 851, name: 'Assignments', position: 1, group_weight: 0, rules: {}, assignments }] },
     announcements: {
