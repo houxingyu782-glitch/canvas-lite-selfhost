@@ -22,7 +22,7 @@ const SCENARIOS = {
   '手机：看一门课': course,
   登录: login,
   桌面布局: desktop,
-  '学校关了 Planner 和日历': limited,
+  '学校关了 Planner 和日历、放假没有课': limited,
   真实但不规整的数据: messy,
   '刷新失败、令牌失效、退出登录': trouble,
   后退回到原来的位置: history,

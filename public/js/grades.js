@@ -68,8 +68,8 @@
 
   function computeCourseGrade(groups, options) {
     const weighted = !!(options && options.weighted);
-    const list = (groups || []).map((g) => {
-      const items = (g.assignments || []).map((a) => {
+    const list = (groups || []).filter(Boolean).map((g) => {
+      const items = (g.assignments || []).filter(Boolean).map((a) => {
         const sub = a.submission || {};
         const possible = Number(a.points_possible) || 0;
         return {

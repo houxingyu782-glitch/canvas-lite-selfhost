@@ -1,9 +1,11 @@
 /**
  * 假 Canvas 的数据。都是编的，时间按「现在」往前往后推，所以什么时候跑结果都一样。
  *
- *   basicData()  整齐的一份：说明文档的截图也用它
- *   messyData()  真实账号里见得到的麻烦：没权限的课、被日期限制的课、每周同名的辅导课、
- *                Canvas 不知道交没交的外部工具、条目多到要单独取的模块、还没开放的作业
+ *   basicData()    整齐的一份：说明文档的截图也用它
+ *   holidayData()  放假了：人还在，一门进行中的课都没有
+ *   messyData()    真实账号里见得到的麻烦：没权限的课、被日期限制的课、每周同名的辅导课、
+ *                  Canvas 不知道交没交的外部工具、条目多到要单独取的模块、还没开放的作业、
+ *                  只给等级不给分数的课、没有空格的长网址和长文件名
  *
  * 字符串里的 {BASE} 会换成假 Canvas 自己的地址（真 Canvas 的 html_url 也是绝对地址）。
  */
@@ -289,6 +291,12 @@ export function basicData() {
   };
 }
 
+/* ============================ 放假 ============================ */
+
+export function holidayData() {
+  return { ...EMPTY, profile: basicData().profile, courses: [] };
+}
+
 /* ============================ 真实但不规整的一份 ============================ */
 
 export function messyData() {
@@ -387,8 +395,8 @@ export function messyData() {
       calendar: { ics: 'https://canvas.example.edu/feeds/calendars/user_demo5678.ics' },
     },
     courses: [
-      course(201, 'AMME2262 AMME9262 Introduction to Thermal Engineering', 'AMME2262_SEM2', student(71.34, null)),
-      course(202, 'COMP2123 Data Structures', 'COMP2123', student(null, null)),
+      course(201, 'AMME2262 AMME9262 Introduction to Thermal Engineering', 'AMME2262_SEM2', student(84.96, null)),
+      course(202, 'COMP2123 Data Structures', 'COMP2123', student(null, 'High Distinction')),
       { id: 203, access_restricted_by_date: true },
       { ...course(204, 'Student Hub', 'HUB'), term: { id: 1, name: 'Default Term' }, enrollments: [{ type: 'student', role: 'StudentEnrollment' }] },
     ],
@@ -406,7 +414,10 @@ export function messyData() {
     },
     modules: {
       201: [
-        { id: 401, name: 'Unit outline', items: [{ id: 41, title: '课程大纲', type: 'Page', page_url: 'outline', html_url: '{BASE}/courses/201/modules/items/41' }] },
+        { id: 401, name: 'Unit outline', items: [
+          { id: 40, title: 'AMME2262_AMME9262_Unit_of_Study_Outline_Semester_2_2026_final_v3_REVISED.pdf', type: 'File', content_id: 599, html_url: '{BASE}/courses/201/modules/items/40' },
+          { id: 41, title: '课程大纲', type: 'Page', page_url: 'outline', html_url: '{BASE}/courses/201/modules/items/41' },
+        ] },
         {
           id: 402,
           name: '全部讲义',
@@ -418,7 +429,7 @@ export function messyData() {
     pages: { 201: { outline: { title: '课程大纲', url: 'outline', updated_at: at(-30), html_url: '{BASE}/courses/201/pages/outline', body: '<p>评分：作业 40%，期末 60%。</p>' } } },
     planner: [
       event(6101, 1, 10),
-      event(6102, 8, 10),
+      event(6102, 8, 10, { location_name: `Zoom：https://uni-example.zoom.us/j/81234567890?pwd=${'QWxhZGRpbjpvcGVu'.repeat(4)} 密码 246810` }),
       event(6103, 3, 0, { title: '校历：停课复习周', all_day: true, all_day_date: dateOf(3), end_at: null, location_name: null }),
       ...[assignments[0], assignments[1]].map((a) => ({
         plannable_type: 'assignment',

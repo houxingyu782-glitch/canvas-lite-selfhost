@@ -80,12 +80,16 @@
     return !!(config.baseUrl && config.token);
   }
 
+  // 每一行链接都要用到，记住算好的，不用每次重新解析地址
+  let originMemo = { base: '', origin: '' };
   function canvasOrigin() {
-    try {
-      return new URL(config.baseUrl).origin;
-    } catch (e) {
-      return '';
+    const base = config.baseUrl;
+    if (originMemo.base !== base) {
+      let origin = '';
+      try { origin = new URL(base).origin; } catch (e) { /* 地址还没填，或者填错了 */ }
+      originMemo = { base, origin };
     }
+    return originMemo.origin;
   }
 
   function buildUrl(path, query) {
@@ -103,12 +107,17 @@
 
   /* ---------------- 发请求 ---------------- */
 
+  // 哪些课不让看公告（课程编号 → 什么时候被拒的）。记住了就不用每次更新都先失败一回，再逐门课取一遍
+  const refused = new Map();
+  const REFUSED_FOR = 60 * 60000;
+
   // 退出登录、换账号时把还没回来的请求全部取消，免得上一个账号的数据又写回缓存
   let session = new AbortController();
 
   function cancelAll() {
     session.abort();
     session = new AbortController();
+    refused.clear();
   }
 
   // Canvas 每次都会告诉还剩多少额度；快用完时预取会先停下，把额度留给正在看的页面
@@ -260,7 +269,7 @@
     for (let page = 0; next && page < maxPages; page += 1) {
       const res = await request(next, page === 0 ? { per_page: perPage, ...query } : undefined);
       if (!Array.isArray(res.data)) throw new ApiError('Canvas 返回的数据格式不对，请稍后再试。', { kind: 'badresponse' });
-      collected.push(...res.data);
+      collected.push(...res.data.filter((x) => x != null));
       if (!res.next) { next = null; break; }
       // Link 里是 Canvas 的绝对地址，只留路径：该走代理的继续走代理，令牌也不会发到别的域名
       const url = new URL(res.next, canvasOrigin() || undefined);
@@ -278,8 +287,10 @@
   /** 所有课程的公告一次取回：一个请求代替 N 门课 × 1 个请求。
    *  end 一定要写：不写的话 Canvas 只给 start 之后 28 天内的，最近的公告反而拿不到。 */
   async function allAnnouncements(courseIds, { start, end }) {
-    const ids = courseIds || [];
-    if (!ids.length) return [];
+    const all = courseIds || [];
+    if (!all.length) return [];
+    const allowed = all.filter((id) => !(Date.now() - refused.get(String(id)) < REFUSED_FOR));
+    const ids = allowed.length ? allowed : all;
     const fetchFor = (list) => getAll('/api/v1/announcements', {
       perPage: 50,
       maxPages: 4,
@@ -291,6 +302,7 @@
       // 只要有一门课不让看公告，Canvas 就拒绝整个请求。退回逐门取，别让一门课拖累全部
       if (err.kind !== 'forbidden' || ids.length < 2) throw err;
       const out = [];
+      const denied = [];
       let loaded = 0;
       for (const id of ids) {
         try {
@@ -298,9 +310,11 @@
           loaded += 1;
         } catch (e) {
           if (isFatal(e)) throw e;
+          if (e.kind === 'forbidden') denied.push(String(id));
         }
       }
       if (!loaded) throw err;
+      denied.forEach((id) => refused.set(id, Date.now()));
       return out;
     }
   }
@@ -380,12 +394,20 @@
         query: { 'include[]': 'submission', order_by: 'due_at' },
       }),
 
-    // 作业分组：含每组权重、去分规则、组内作业和自己的提交得分，用来算每项占比
-    assignmentGroups: (courseId) =>
-      getAll(`/api/v1/courses/${courseId}/assignment_groups`, {
+    // 作业分组：含每组权重、去分规则、组内作业和自己的提交得分，用来算每项占比。
+    // 作业说明和评分细则去掉：作业列表里已经有一份，再存一遍白占一倍的地方
+    assignmentGroups: async (courseId) => {
+      const groups = await getAll(`/api/v1/courses/${courseId}/assignment_groups`, {
         perPage: 50,
         query: { 'include[]': ['assignments', 'submission'] },
-      }),
+      });
+      groups.flatMap((g) => g.assignments || []).forEach((a) => {
+        if (!a) return;
+        delete a.description;
+        delete a.rubric;
+      });
+      return groups;
+    },
 
     assignment: (courseId, assignmentId) =>
       getOne(`/api/v1/courses/${courseId}/assignments/${assignmentId}`, {

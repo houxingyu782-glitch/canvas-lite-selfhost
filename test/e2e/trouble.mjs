@@ -42,6 +42,19 @@ export async function trouble(t) {
   await fresh.click('.note-warn [data-action="retry"]');
   t.ok(await t.appears(fresh, '.course-tile', 'Problem Set 4'), '重试后显示下一项作业');
 
+  t.step('只有成绩数据时点开作业');
+  const bare = await (await t.browser(site)).newPage();
+  mock.failing = (path) => (/\/assignments/.test(path) ? 'server' : undefined);
+  await bare.goto(`${site.app}/#/course/101?tab=grades`);
+  await bare.locator('.grade-item', { hasText: 'Problem Set 4' }).click();
+  t.ok(await t.appears(bare, '#panel .note-warn', '没能取到作业说明'), '成绩里带的那一份没有作业说明：照实说没取到');
+  t.ok(await bare.locator('#panel .detail-desc').count() === 0 && (await t.text(bare, '#panel .chips')).includes('100 分'), '不会说成「老师没有写作业说明」，分值照常显示');
+  mock.failing = () => undefined;
+  mock.delay = (path) => (/\/assignments\/5001/.test(path) ? 700 : 0);
+  await bare.click('#panel .note-warn [data-action="retry"]');
+  t.ok(await t.appears(bare, '#panel .detail-desc', '递归'), '重试后说明出来了');
+  mock.delay = 0;
+
   t.step('令牌被撤销');
   await page.goto(`${site.app}/#/course/101?tab=assignments`);
   await page.waitForSelector('.assignment-row');

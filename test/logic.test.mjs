@@ -164,7 +164,7 @@ test('时间线：标记完成、过期太久、备忘链接、进行中的日�
   assert.deepEqual([byId(20).done, byId(20).state.label], [true, '已标记完成']);
   assert.equal(byId(21), undefined, '过期 18 天的不再提醒');
   assert.equal(byId(22).external, null, '备忘不给接口地址');
-  assert.deepEqual([byId(23).ongoing, byId(23).location, L.dayKey(byId(23).day)], [true, 'Lab 3', '20260819']);
+  assert.deepEqual([byId(23).ongoing, byId(23).location.text, L.dayKey(byId(23).day)], [true, 'Lab 3', '20260819']);
   assert.equal(byId(24), undefined, '已经结束的日程不显示');
   assert.equal(L.dayKey(agenda.find((i) => i.title === '考试周').day), '20260819', '跨天日程归在今天');
   assert.deepEqual([byId(26).due.label, byId(26).ongoing], ['今天 全天', true]);
@@ -185,6 +185,16 @@ test('课程：被日期限制的不列，标题和代码能拆开', () => {
   assert.deepEqual(list.map((c) => c.id), [1, 2]);
   assert.equal(L.courseCode({ name: 'AMME2262 AMME9262 Introduction to Thermal Engineering' }), 'AMME2262');
   assert.deepEqual(L.splitCourseTitle({ name: 'CS 101: Intro', course_code: 'CS 101' }), { code: 'CS 101', name: 'Intro' });
+});
+
+test('分数写到两位小数，和 Canvas 一样，不会凑成整数', () => {
+  assert.deepEqual([84.96, 8.25, 87.5, 90, 0, '12', 71.346, null, '', 'x'].map(L.formatScore), ['84.96', '8.25', '87.5', '90', '0', '12', '71.35', '—', '—', '—']);
+  assert.deepEqual([12.75, 100, 0, null].map(L.pointsText), ['12.75 分', '100 分', '没有分值', '不计分']);
+});
+
+test('列表里混进空值，不影响别的', () => {
+  assert.deepEqual(L.courseGrade({ enrollments: [null, { type: 'student', computed_current_score: 80 }] }), { score: 80, grade: null });
+  assert.deepEqual([L.present(null), L.present([1, null, 2, undefined])], [[], [1, 2]]);
 });
 
 test('百分比和文件说明', () => {
@@ -239,4 +249,33 @@ test('不看分数的成绩：通过 / 未通过、等级；按分数打分的�
   const graded = (grading_type, grade) => L.gradeLabel({ grading_type, submission: { grade } });
   assert.deepEqual([graded('pass_fail', 'complete'), graded('pass_fail', 'incomplete'), graded('letter_grade', 'A-'), graded('percent', '85%')], ['通过', '未通过', 'A-', '85%']);
   assert.deepEqual([graded('points', '42'), graded(undefined, '42'), graded('letter_grade', null), L.gradeLabel({}), L.gradeLabel(null)], ['', '', '', '', '']);
+});
+
+test('取前几个字：表情、生僻字不会被切成半个', () => {
+  assert.equal(L.firstChars('🙂 Sam', 1), '🙂');
+  assert.equal(L.firstChars('𠮷田', 1), '𠮷');
+  assert.equal(L.firstChars(null, 1), '');
+  assert.equal(L.courseCode({ name: '迎新周🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉' }), '迎新周🎉🎉🎉🎉🎉🎉🎉');
+});
+
+test('有一条日期写坏了，别的顺序照样对', () => {
+  const note = (id, date) => ({ plannable_type: 'planner_note', plannable_id: id, plannable_date: date, plannable: { id, title: `备忘${id}`, todo_date: date } });
+  const day = (n) => new Date(NOW.getTime() + n * L.DAY).toISOString();
+  const agenda = L.buildAgenda([note(3, day(3)), note(9, '不是日期'), note(1, day(1)), note(2, day(2))], [], { now: NOW });
+  assert.deepEqual(agenda.map((x) => x.title), ['备忘1', '备忘2', '备忘3', '备忘9']);
+  const posted = [['旧', day(-3)], ['坏', '不是日期'], ['新', day(-1)], ['中', day(-2)]].map(([id, postedAt]) => ({ id, postedAt }));
+  assert.deepEqual(L.newestFirst(posted).map((a) => a.id), ['新', '中', '旧', '坏']);
+});
+
+test('地点里的会议网址单独拿出来，剩下的文字留着', () => {
+  const cases = [
+    ['Room 305', 'Room 305', '', false],
+    ['https://uni.zoom.us/j/812?pwd=Ab', '', 'https://uni.zoom.us/j/812?pwd=Ab', true],
+    ['Zoom：https://uni.zoom.us/j/812，密码 246810', 'Zoom 密码 246810', 'https://uni.zoom.us/j/812', true],
+    ['Online (https://teams.microsoft.com/l/meetup-join/19%3a).', 'Online', 'https://teams.microsoft.com/l/meetup-join/19%3a', true],
+    ['Library, map: https://maps.example.edu/b/12', 'Library, map', 'https://maps.example.edu/b/12', false],
+    ['https://zoom.us.evil.example/j/1', '', 'https://zoom.us.evil.example/j/1', false],
+    [null, '', '', false],
+  ];
+  cases.forEach(([value, text, url, meeting]) => assert.deepEqual(L.splitLocation(value), { text, url, meeting }, String(value)));
 });

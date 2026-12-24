@@ -31,6 +31,7 @@ const failsWith = (promise, kind) => assert.rejects(promise, (err) => {
 });
 
 beforeEach(() => {
+  API.cancelAll(); // 每个测试都从头开始：上一个测试里记住的「哪些课不让看公告」不带过来
   API.setConfig({ baseUrl: 'https://canvas.example.edu', token: 'fake', proxyUrl: '' });
 });
 
@@ -164,6 +165,34 @@ test('公告：带上截止日期；一门课没权限时退回逐门取', async
   calls = serve(() => new Response('Rate Limit Exceeded', { status: 403 }));
   await failsWith(API.allAnnouncements([1, 2, 3], { start: '2026-07-01', end: '2026-08-20' }), 'rate');
   assert.equal(calls.length, 1, '限流时不能再逐门去撞');
+});
+
+test('公告：记住哪门课不让看，之后一个小时直接跳过；换账号就忘掉', async () => {
+  mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 7, 19) });
+  try {
+    const range = { start: '2026-07-01', end: '2026-08-20' };
+    const calls = serve((url) => (url.searchParams.getAll('context_codes[]').includes('course_2') ? notAuthorized() : json([{ id: 1 }])));
+    const requests = async (ids) => { calls.length = 0; await API.allAnnouncements(ids, range); return calls.length; };
+    assert.equal(await requests([1, 2, 3]), 4, '第一次：先试一次，再逐门取');
+    assert.equal(await requests([1, 2, 3]), 1, '第二次只要一个请求');
+    assert.doesNotMatch(calls[0], /course_2/);
+    mock.timers.tick(61 * 60000);
+    assert.equal(await requests([1, 2, 3]), 4, '过了一小时再问一次，说不定老师开放了');
+    API.cancelAll();
+    assert.equal(await requests([1, 2, 3]), 4, '换了账号，权限可能不一样');
+    calls.length = 0;
+    await failsWith(API.allAnnouncements([2], range), 'forbidden');
+    assert.equal(calls.length, 1, '只剩不让看的课时照实报错，不能说成没有公告');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('作业分组：和作业列表重复的说明、评分细则不留，得分留着', async () => {
+  const a = { id: 1, name: 'A', description: '<p>很长</p>', rubric: [{ id: 'r' }], points_possible: 10, submission: { score: 8 } };
+  serve(() => json([{ id: 1, name: '作业', group_weight: 100, assignments: [a, null] }, { id: 2, name: '空的' }]));
+  const [group] = await API.assignmentGroups(1);
+  assert.deepEqual(group.assignments[0], { id: 1, name: 'A', points_possible: 10, submission: { score: 8 } });
 });
 
 test('模块：Canvas 省略了条目就单独补取，补不到也不影响其他模块', async () => {

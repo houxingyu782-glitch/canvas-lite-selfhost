@@ -181,6 +181,33 @@ test('存满了从最旧的开始删；单份太大就只放内存', async () =>
   assert.deepEqual(Array.from(small.map.keys()), ['canvas-lite.data.b', 'canvas-lite.data.c']);
 });
 
+test('存满时先删别的，打开应用就要用的那几份留到最后', () => {
+  const storage = fakeStorage();
+  const store = createStore({ storage, limit: 100, keep: ['a', 'b'] }); // 每条 36 个字符，放得下两条
+  const names = () => Array.from(storage.map.keys()).map((k) => k.slice('canvas-lite.data.'.length)).sort().join();
+  const put = (key) => { store.put(key, 'x'.repeat(20)); mock.timers.tick(1000); };
+  put('a'); // 最早存的
+  put('x');
+  put('y');
+  assert.equal(names(), 'a,y', '后存的 y 挤掉的是 x，不是更早的 a');
+  put('b');
+  assert.equal(names(), 'a,b');
+  put('z');
+  assert.equal(names(), 'a,b', '只剩要留的那几份了：新来的只放内存');
+  assert.equal(store.peek('z').length, 20);
+  store.put('a', 'x'.repeat(60));
+  assert.equal(names(), 'a', '要留的几份之间还是先删旧的');
+
+  const small = fakeStorage(80); // 浏览器给的空间比预期小时也一样
+  const tight = createStore({ storage: small, keep: ['a'] });
+  tight.put('a', 'x'.repeat(20));
+  mock.timers.tick(1000);
+  tight.put('x', 'x'.repeat(20));
+  mock.timers.tick(1000);
+  tight.put('y', 'x'.repeat(20));
+  assert.deepEqual(Array.from(small.map.keys()), ['canvas-lite.data.a', 'canvas-lite.data.y']);
+});
+
 test('localStorage 完全不能用时也能跑', async () => {
   const broken = new Proxy({}, { get() { throw new Error('禁止访问'); } });
   const store = createStore({ storage: broken });
