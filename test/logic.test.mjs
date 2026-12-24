@@ -179,3 +179,51 @@ test('百分比和文件说明', () => {
   assert.equal(L.formatFileMeta({ filename: 'a.pdf', size: 2.5 * 1024 * 1024 }), 'PDF 文档 · 2.5 MB');
   assert.equal(L.formatFileMeta({ 'content-type': 'application/pdf', display_name: 'week1' }), 'PDF 文档');
 });
+
+test('课程颜色：10 门以内不撞色；新加的课不会让原来的课变色', () => {
+  const courses = [70101, 70112, 70123, 70134, 70145, 70156].map((id) => ({ id }));
+  const colors = L.courseColorIndex(courses, 10);
+  assert.equal(new Set(colors.values()).size, courses.length);
+  const later = L.courseColorIndex([{ id: 80001 }, ...courses], 10);
+  courses.forEach(({ id }) => assert.equal(later.get(String(id)), colors.get(String(id))));
+  assert.equal(L.courseColorIndex(Array.from({ length: 13 }, (_, i) => ({ id: i })), 10).size, 13);
+});
+
+test('页头的学期取多数课所在的那个，不写 Default Term', () => {
+  const course = (name) => ({ term: name ? { name } : null });
+  assert.equal(L.currentTerm([course('Default Term'), course('Default Term'), course('2026 S1'), course('2026 S2'), course('2026 S2'), course()]), '2026 S2');
+  assert.equal(L.currentTerm([course('Default Term')]), '');
+  assert.equal(L.currentTerm(undefined), '');
+});
+
+test('接下来要交的：作业列表和时间线合并，有一边说交了就算交了', () => {
+  const assignments = [
+    { id: 1, name: '还没交', due_at: '2026-08-25T00:00:00Z', submission: {} },
+    { id: 2, name: '列表里没交、其实刚交', due_at: '2026-08-21T00:00:00Z', submission: { workflow_state: 'unsubmitted' } },
+    { id: 3, name: '过期了', due_at: '2026-08-01T00:00:00Z', submission: {} },
+    { id: 4, name: '没有截止时间', due_at: null },
+  ];
+  const item = (over) => ({ courseId: 7, actionable: true, done: false, type: 'assignment', dueAt: '2026-08-22T00:00:00Z', ...over });
+  const agenda = [
+    item({ assignmentId: 2, title: '列表里没交、其实刚交', dueAt: '2026-08-21T00:00:00Z', done: true }),
+    item({ title: '讨论', type: 'discussion_topic' }),
+    item({ title: '别的课', courseId: 8 }),
+    item({ title: '上课', actionable: false }),
+  ];
+  assert.deepEqual(L.upcomingWork('7', assignments, agenda, NOW).map((x) => x.title), ['讨论', '还没交']);
+  assert.deepEqual(L.upcomingWork(7, null, null, NOW), []);
+});
+
+test('学校时区和本机一样时不提示，不一样才提示', () => {
+  assert.equal(L.sameClock('Australia/Sydney', NOW), true);
+  assert.equal(L.sameClock('Australia/Melbourne', NOW), true);
+  assert.equal(L.sameClock('Australia/Brisbane', NOW), false); // 冬天一样，夏令时差一小时
+  assert.equal(L.sameClock('Asia/Shanghai', NOW), false);
+  assert.equal(L.sameClock('不存在的时区', NOW), true);
+});
+
+test('不看分数的成绩：通过 / 未通过、等级；按分数打分的不重复显示', () => {
+  const graded = (grading_type, grade) => L.gradeLabel({ grading_type, submission: { grade } });
+  assert.deepEqual([graded('pass_fail', 'complete'), graded('pass_fail', 'incomplete'), graded('letter_grade', 'A-'), graded('percent', '85%')], ['通过', '未通过', 'A-', '85%']);
+  assert.deepEqual([graded('points', '42'), graded(undefined, '42'), graded('letter_grade', null), L.gradeLabel({}), L.gradeLabel(null)], ['', '', '', '', '']);
+});

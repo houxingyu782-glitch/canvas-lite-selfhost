@@ -40,6 +40,11 @@ async function waitFor(url, tries = 60) {
   return false;
 }
 
+/** 数据是陆续到的，页面边到边画：等某块内容出现，等不到就算失败 */
+function appears(page, selector, hasText) {
+  return page.locator(selector, { hasText }).first().waitFor({ timeout: 8000 }).then(() => true, () => false);
+}
+
 async function shot(page, file, fullPage = true) {
   const style = await page.addStyleTag({ content: '.tabbar,.toast{visibility:hidden!important}' });
   await page.waitForTimeout(250);
@@ -119,7 +124,7 @@ async function main() {
   ok(body.includes('Problem Set 4: Recursion') && body.includes('Response Paper 2'), '时间线合并了 Planner 和待办');
   ok(body.includes('Lab Session'), '时间线包含日程');
   ok(await page.locator('.week-strip .wd').count() === 7, '显示未来 7 天');
-  ok((await page.locator('.today-side').textContent()).includes('周四的课改到线上'), '侧栏显示最新公告');
+  ok(await appears(page, '.today-side .mini-row', '周四的课改到线上'), '侧栏显示最新公告');
   ok(await page.locator('#tabbar a[data-nav="home"].active').count() === 1, '底部导航高亮「今天」');
   await page.waitForSelector('#tabbar a[data-nav="feed"] .badge');
   ok((await page.textContent('#tabbar a[data-nav="feed"] .badge')).trim() === '2', '公告标签显示 2 条未读');
@@ -194,8 +199,7 @@ async function main() {
   await page.locator('.tabs a', { hasText: '概览' }).click();
   await page.waitForURL('**/#/course/101');
   await page.waitForSelector('.ov-stats');
-  body = await page.textContent('#course-body');
-  ok(body.includes('Problem Set 4') && body.includes('周四的课改到线上'), '概览显示接下来和最新公告');
+  ok(await appears(page, '#course-body .assignment-row', 'Problem Set 4') && await appears(page, '#course-body .ann-row', '周四的课改到线上'), '概览显示接下来和最新公告');
   const edLink = page.locator('.tabs a[data-ed-link]');
   ok(await edLink.waitFor({ timeout: 8000 }).then(() => true, () => false), '有 Ed Discussion 的课程显示「Ed 讨论」入口');
   ok((await edLink.getAttribute('href') || '').endsWith('/courses/101/external_tools/501')

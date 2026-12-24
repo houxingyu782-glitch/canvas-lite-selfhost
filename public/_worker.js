@@ -79,7 +79,7 @@ export default {
     }
 
     const out = new Headers();
-    for (const key of ['content-type', 'content-disposition', 'link', 'x-rate-limit-remaining', 'retry-after']) {
+    for (const key of ['content-type', 'content-disposition', 'link', 'x-rate-limit-remaining', 'retry-after', 'www-authenticate']) {
       const value = upstream.headers.get(key);
       if (value) out.set(key, value);
     }

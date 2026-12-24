@@ -131,7 +131,7 @@ function copyRequestHeaders(req) {
 
 const PASS_RESPONSE_HEADERS = new Set([
   'content-type', 'content-encoding', 'content-disposition', 'link', 'location',
-  'x-rate-limit-remaining', 'x-rate-limit-absolute', 'retry-after',
+  'x-rate-limit-remaining', 'x-rate-limit-absolute', 'retry-after', 'www-authenticate',
   'last-modified', 'etag',
 ]);
 

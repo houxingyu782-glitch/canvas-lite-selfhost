@@ -152,12 +152,14 @@ test('原位更新：没变的节点保留，焦点、输入到一半的字、�
       <input id="search" type="search" placeholder="筛选">
       <label><input type="checkbox" ${note ? 'checked' : ''}></label>
       <details id="m1"><summary>模块</summary><p>${rows.length} 项</p></details>
+      <details id="m2" open><summary>默认展开的</summary></details>
       <div class="list">${rows.join('')}</div>`;
     window.CanvasDom.patch(box, view([row(1, '一'), row(2, '二'), row(3, '三')]));
     const [first, second, third] = box.querySelectorAll('.row');
     const input = box.querySelector('#search');
     input.value = '打到一半';
-    box.querySelector('details').open = true;
+    box.querySelector('#m1').open = true;
+    box.querySelector('#m2').open = false;
     third.focus();
     // 删掉第一项、第二项改名、插入新的一项、顶上多出一条提示
     window.CanvasDom.patch(box, view([row(2, '二改'), row(9, '新'), row(3, '三')], '没能刷新'));
@@ -167,7 +169,7 @@ test('原位更新：没变的节点保留，焦点、输入到一半的字、�
       kept: rows[0] === second && rows[2] === third && !first.isConnected,
       focus: document.activeElement === third,
       input: box.querySelector('#search') === input && input.value,
-      open: box.querySelector('details').open,
+      open: [box.querySelector('#m1').open, box.querySelector('#m2').open],
       detailsText: box.querySelector('details p').textContent,
       checked: box.querySelector('[type=checkbox]').checked,
       note: box.querySelector('.note').textContent,
@@ -179,7 +181,7 @@ test('原位更新：没变的节点保留，焦点、输入到一半的字、�
     return out;
   });
   assert.deepEqual(result, {
-    texts: ['二改', '新', '三'], kept: true, focus: true, input: '打到一半', open: true, detailsText: '3 项', checked: true, note: '没能刷新', empty: 0, unchecked: true,
+    texts: ['二改', '新', '三'], kept: true, focus: true, input: '打到一半', open: [true, false], detailsText: '3 项', checked: true, note: '没能刷新', empty: 0, unchecked: true,
   });
 });
 

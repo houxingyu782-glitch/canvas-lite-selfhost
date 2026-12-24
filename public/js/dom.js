@@ -19,12 +19,13 @@
   }
 
   function patchAttributes(from, to) {
+    // 折叠块开没开由用户说了算，重画时两个方向都不动
+    const mine = (name) => name === 'open' && from.nodeName === 'DETAILS';
     for (const { name, value } of Array.from(to.attributes)) {
-      if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+      if (from.getAttribute(name) !== value && !mine(name)) from.setAttribute(name, value);
     }
     for (const { name } of Array.from(from.attributes)) {
-      // 折叠块开没开由用户说了算，重画时不动
-      if (!to.hasAttribute(name) && !(name === 'open' && from.nodeName === 'DETAILS')) from.removeAttribute(name);
+      if (!to.hasAttribute(name) && !mine(name)) from.removeAttribute(name);
     }
     // 勾选状态要改属性才生效；输入框里打了一半的字不动
     if (from.nodeName === 'INPUT' && /^(checkbox|radio)$/.test(from.type)) from.checked = to.hasAttribute('checked');

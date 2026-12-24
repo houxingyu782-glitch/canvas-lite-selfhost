@@ -11,12 +11,8 @@
   const REQUEST_TIMEOUT = 45000;
   const RETRY_DELAY = 500;
 
-  const config = {
-    baseUrl: '',
-    token: '',
-    proxyUrl: '',
-    theme: 'auto',
-  };
+  const DEFAULTS = { baseUrl: '', token: '', proxyUrl: '', theme: 'auto' };
+  const config = { ...DEFAULTS };
 
   /** kind：auth 令牌失效 · forbidden 没权限看这一项 · notfound 找不到 · rate 限流 · server Canvas 出错 ·
    *        network 连不上 · badresponse 返回的不是数据 · aborted 已取消 · http 其他 */
@@ -54,13 +50,15 @@
     return !!global.__CANVAS_LITE_LOCAL__ || !!global.__CANVAS_LITE_SAME_ORIGIN__;
   }
 
+  /** 存的是什么就用什么；别的标签页改过之后再读一次也走这里 */
   function loadConfig() {
+    let saved = null;
     try {
-      const raw = global.localStorage.getItem(CONFIG_KEY);
-      if (raw) Object.assign(config, JSON.parse(raw));
+      saved = JSON.parse(global.localStorage.getItem(CONFIG_KEY) || 'null');
     } catch (e) {
       /* 忽略损坏的本地数据 */
     }
+    Object.assign(config, DEFAULTS, saved);
     config.baseUrl = normalizeBaseUrl(config.baseUrl);
     config.proxyUrl = normalizeProxyUrl(config.proxyUrl);
     return setConfig(config);
@@ -337,6 +335,7 @@
   }
 
   global.CanvasAPI = {
+    CONFIG_KEY,
     config,
     ApiError,
     isConfigured,

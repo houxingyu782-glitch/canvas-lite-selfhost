@@ -1,9 +1,13 @@
 /* Canvas Lite v2 · 界面与交互
  * 纯原生 JS，无构建步骤。数据全部来自 Canvas 官方 REST API。
  *
+ * 一个页面就是一个 view 函数：用 use(数据源) 读数据，返回 { title, html }。
+ * 数据有缓存就马上画，没有就先画骨架；后台拿到新数据后，用到它的那一块会原位重画。
+ * 所以 view 会被反复执行，里面只读数据、拼 HTML —— 不发请求、不碰 DOM、不改状态。
+ *
  * 结构：
- *   - 「底层页面」（今天 / 课程 / 课程详情 / 公告 / 成绩 / 设置）渲染在 #app
- *   - 「详情」（作业 / 页面 / 公告 / 课程主页）渲染在右侧面板 #panel，
+ *   - 「底层页面」（今天 / 课程 / 课程详情 / 公告 / 成绩 / 设置）画在 #app
+ *   - 「详情」（作业 / 页面 / 公告 / 课程主页）画在右侧面板 #panel，
  *     底层页面保持不动，关闭面板就回到原来的滚动位置
  *   - 桌面：左侧栏 + 主区域 + 可停靠的详情面板；手机：底部导航 + 全屏详情
  */
@@ -11,10 +15,20 @@
   'use strict';
 
   const API = window.CanvasAPI;
+  const {
+    parseDate, addDays, dayDiff, dayKey, isoDay, fmtDate, fmtWeek, fmtDateTime, fmtRelative, fmtStamp, dayTitle, dueMeta, sameClock, greeting, DAY,
+    submissionState, gradeLabel, assignmentStatus, isQuiz, splitCourseTitle, courseCode, courseGrade, sortCourses, courseColorIndex, currentTerm, upcomingWork,
+    buildAgenda, normalizeAnnouncement, newestFirst, formatScore, pointsText, fmtPct, formatFileMeta,
+  } = window.CanvasLogic;
+  const { computeCourseGrade } = window.CanvasGrades;
+  const { sanitize, toText, internalTarget, safeUrl } = window.CanvasRichText;
+  const { patch } = window.CanvasDom;
+
   const config = API.loadConfig();
-  const VERSION = '2.4.1';
+  const VERSION = '2.5.0';
 
   const root = document.documentElement;
+  const shell = document.getElementById('shell');
   const app = document.getElementById('app');
   const sidebar = document.getElementById('sidebar');
   const tabbar = document.getElementById('tabbar');
@@ -25,24 +39,22 @@
   const palette = document.getElementById('palette');
   const toastEl = document.getElementById('toast');
 
-  const dockQuery = window.matchMedia ? window.matchMedia('(min-width: 1100px)') : { matches: false };
+  const media = (query) => (window.matchMedia ? window.matchMedia(query) : { matches: false });
+  const dockQuery = media('(min-width: 1100px)');
+  const smooth = () => (media('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
   const PREFS_KEY = 'canvas-lite.prefs.v2';
   const SEEN_KEY = 'canvas-lite.seen.v1';
+  const SCROLL_KEY = 'canvas-lite.scroll';
 
   const state = {
-    baseSeq: 0,
-    panelSeq: 0,
-    baseHash: null,
-    baseNav: null,
-    baseCourse: null,
+    entry: '', // 当前这条历史记录的编号，记滚动位置用
     renderedUrl: null,
-    profile: null,
-    courses: null,
-    needRefresh: false,
+    returnTo: null, // 登录后回到原来想看的那一页
     prefill: null,
-    keepScroll: false,
-    usedKeys: new Set(),
+    setupNotice: '',
+    courseFilter: '',
+    feedIds: null, // 上次取公告时用的是哪些课
     prefs: loadPrefs(),
     seen: loadSeen(),
   };
@@ -66,8 +78,8 @@
     }
   }
 
-  function savePrefs(patch) {
-    Object.assign(state.prefs, patch);
+  function savePrefs(changes) {
+    Object.assign(state.prefs, changes);
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs)); } catch (e) { /* ignore */ }
   }
 
@@ -80,7 +92,7 @@
   }
 
   function markSeen(ids) {
-    ids.forEach((id) => state.seen.add(String(id)));
+    state.seen = new Set([...loadSeen(), ...state.seen, ...ids.map(String)]); // 别的标签页里看过的也算
     try { localStorage.setItem(SEEN_KEY, JSON.stringify(Array.from(state.seen).slice(-800))); } catch (e) { /* ignore */ }
   }
 
@@ -126,58 +138,6 @@
 
   const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f43f5e', '#3b82f6', '#84cc16'];
 
-  function courseColor(course) {
-    const key = String((course && (course.id || course.course_code)) || '');
-    let hash = 0;
-    for (let i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) % 997;
-    return COLORS[hash % COLORS.length];
-  }
-
-  function colorById(id) {
-    return courseColor(findCourse(id) || { id });
-  }
-
-  function splitCourseTitle(course) {
-    const name = (course && course.name) || '未命名课程';
-    const code = (course && course.course_code) || '';
-    if (code && name.startsWith(code)) {
-      const rest = name.slice(code.length).replace(/^[\s:：·\-–—]+/, '');
-      return { code, name: rest || name };
-    }
-    const m = name.match(/^([A-Z]{2,}[A-Z0-9 ]{0,8}\d{2,4}[A-Z]?)\s*[:：·\-–—]\s*(.+)$/);
-    if (m) return { code: m[1].trim(), name: m[2].trim() };
-
-    // 形如 "AMME2262 AMME9262 Introduction to Thermal Engineering"
-    const prefix = name.match(/^((?:[A-Z]{2,}\d{3,4}[A-Z]?)(?:\s+[A-Z]{2,}\d{3,4}[A-Z]?)*)\s+/);
-    if (prefix && name.length - prefix[0].length > 4) {
-      return { code: (code || prefix[1]).trim(), name: name.slice(prefix[0].length).trim() };
-    }
-    return { code: code || '', name };
-  }
-
-  /** 简短课程代码：「CS 101」「AMME2262」 */
-  function courseCode(course) {
-    if (!course) return '';
-    const title = splitCourseTitle(course);
-    const code = String(title.code || '').trim();
-    if (code) {
-      const first = code.split(/_|\s{2,}|\s(?=[A-Z]{2,}\d)/)[0];
-      return (first || code).slice(0, 14);
-    }
-    const m = String(title.name || '').match(/^[A-Z]{2,}\s?\d{3,4}[A-Z]?/);
-    return m ? m[0] : String(title.name || '').slice(0, 10);
-  }
-
-  function courseGrade(course) {
-    const enrollments = (course && course.enrollments) || [];
-    const e = enrollments.find((x) => x.type === 'student' || x.role === 'StudentEnrollment') || enrollments[0];
-    if (!e) return { score: null, grade: null };
-    const score = e.computed_current_score != null ? e.computed_current_score : (e.grades ? e.grades.current_score : null);
-    const grade = e.computed_current_grade != null ? e.computed_current_grade : (e.grades ? e.grades.current_grade : null);
-    const num = score == null ? null : Number(score);
-    return { score: Number.isFinite(num) ? num : null, grade: grade || null };
-  }
-
   function fullName(profile) {
     if (!profile) return '同学';
     return profile.short_name || profile.name || profile.display_name || '同学';
@@ -185,286 +145,32 @@
 
   function avatarHtml(profile, size) {
     const px = size || 36;
-    if (profile && profile.avatar_url && !/avatar-50\.png/.test(profile.avatar_url)) {
-      return `<img class="avatar-img" src="${esc(profile.avatar_url)}" alt="" width="${px}" height="${px}" loading="lazy" referrerpolicy="no-referrer">`;
-    }
-    const text = fullName(profile).trim().slice(0, 1).toUpperCase() || 'C';
-    return `<span class="avatar-fallback" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.42)}px">${esc(text)}</span>`;
+    const url = profile && !/avatar-50\.png/.test(profile.avatar_url || '') ? safeUrl(profile.avatar_url, API.canvasOrigin()) : '';
+    if (url) return `<img class="avatar-img" src="${esc(url)}" alt="" width="${px}" height="${px}" loading="lazy" referrerpolicy="no-referrer">`;
+    const text = profile ? fullName(profile).trim().slice(0, 1).toUpperCase() : '';
+    return `<span class="avatar-fallback" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.42)}px">${esc(text || 'C')}</span>`;
   }
-
-  function formatScore(score) {
-    if (score == null) return '—';
-    return Number(score) % 1 === 0 ? String(Number(score)) : Number(score).toFixed(1);
-  }
-
-  function pointsText(points) {
-    if (points == null) return '不计分';
-    return `${Number(points) % 1 === 0 ? Number(points) : Number(points).toFixed(1)} 分`;
-  }
-
-  function formatFileMeta(file) {
-    if (!file) return '';
-    const mime = String(file.content_type || '').toLowerCase();
-    const name = String(file.filename || file.display_name || '').toLowerCase();
-    const ext = (name.match(/\.([a-z0-9]{1,8})$/) || [])[1] || '';
-    let kind = '';
-    if (mime === 'application/pdf' || ext === 'pdf') kind = 'PDF 文档';
-    else if (mime.includes('zip') || mime.includes('compressed') || /^(zip|rar|7z|tar|gz)$/.test(ext)) kind = '压缩包';
-    else if (mime.includes('wordprocessingml') || mime === 'application/msword' || /^(doc|docx)$/.test(ext)) kind = 'Word 文档';
-    else if (mime.includes('presentationml') || mime.includes('powerpoint') || /^(ppt|pptx)$/.test(ext)) kind = 'PPT 演示文稿';
-    else if (mime.includes('spreadsheetml') || mime.includes('excel') || /^(xls|xlsx|csv)$/.test(ext)) kind = '表格文件';
-    else if (mime.startsWith('image/') || /^(png|jpe?g|gif|webp|svg)$/.test(ext)) kind = '图片';
-    else if (mime.startsWith('video/')) kind = '视频';
-    else if (mime.startsWith('audio/')) kind = '音频';
-    else if (mime.startsWith('text/') || /^(txt|md|py|js|java|c|cpp|json)$/.test(ext)) kind = ext ? `${ext.toUpperCase()} 文件` : '文本文件';
-    else if (ext) kind = `${ext.toUpperCase()} 文件`;
-    else kind = file.content_type || '';
-    const size = Number(file.size);
-    let sizeText = '';
-    if (Number.isFinite(size) && size > 0) {
-      sizeText = size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toFixed(1)} MB`
-        : size >= 1024 ? `${Math.round(size / 1024)} KB` : `${size} B`;
-    }
-    return [kind, sizeText].filter(Boolean).join(' · ');
-  }
-
-  /* ---------- 时间 ---------- */
-
-  const DATE_FMT = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' });
-  const TIME_FMT = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const WEEK_FMT = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' });
-  const DAY = 86400000;
-
-  function parseDate(value) {
-    if (!value) return null;
-    const d = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-
-  function startOfDay(d) {
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  }
-
-  function dayDiff(d, from) {
-    return Math.round((startOfDay(d) - startOfDay(from || new Date())) / DAY);
-  }
-
-  function dayKey(d) {
-    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  }
-
-  function isoDay(offset) {
-    const d = new Date(Date.now() + offset * DAY);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }
-
-  function fmtDateTime(value) {
-    const d = parseDate(value);
-    if (!d) return '';
-    const year = d.getFullYear() !== new Date().getFullYear() ? `${d.getFullYear()}年` : '';
-    return `${year}${DATE_FMT.format(d)} ${WEEK_FMT.format(d)} ${TIME_FMT.format(d)}`;
-  }
-
-  function fmtRelative(value) {
-    const d = parseDate(value);
-    if (!d) return '';
-    const diff = d.getTime() - Date.now();
-    const mins = Math.round(Math.abs(diff) / 60000);
-    if (mins < 1) return '刚刚';
-    if (mins < 60) return diff > 0 ? `${mins} 分钟后` : `${mins} 分钟前`;
-    const hours = Math.round(mins / 60);
-    if (hours < 24) return diff > 0 ? `${hours} 小时后` : `${hours} 小时前`;
-    const days = Math.round(hours / 24);
-    if (days < 30) return diff > 0 ? `${days} 天后` : `${days} 天前`;
-    return DATE_FMT.format(d);
-  }
-
-  function dayTitle(d) {
-    const gap = dayDiff(d);
-    const date = DATE_FMT.format(d);
-    if (gap === 0) return { main: '今天', sub: `${date} ${WEEK_FMT.format(d)}` };
-    if (gap === 1) return { main: '明天', sub: `${date} ${WEEK_FMT.format(d)}` };
-    if (gap === 2) return { main: '后天', sub: `${date} ${WEEK_FMT.format(d)}` };
-    return { main: WEEK_FMT.format(d), sub: date };
-  }
-
-  /** 截止时间的紧凑展示 + 颜色语义 */
-  function dueMeta(value, done) {
-    const d = parseDate(value);
-    if (!d) return { label: '无截止时间', short: '—', tone: 'muted', overdue: false, date: null };
-    const now = new Date();
-    const time = TIME_FMT.format(d);
-    const gap = dayDiff(d, now);
-    const full = fmtDateTime(d);
-    if (d < now) {
-      let label;
-      if (gap === 0) label = `今天 ${time} 已截止`;
-      else if (gap === -1) label = `昨天 ${time} 已截止`;
-      else if (gap > -7) label = `已截止 ${-gap} 天`;
-      else label = `${DATE_FMT.format(d)} 已截止`;
-      return { label, short: time, tone: done ? 'muted' : 'danger', overdue: true, date: d, full };
-    }
-    const hours = (d - now) / 3600000;
-    const tone = done ? 'muted' : hours < 24 ? 'danger' : gap <= 1 ? 'warn' : 'normal';
-    if (gap === 0) return { label: `今天 ${time}`, short: time, tone, overdue: false, date: d, full, soon: hours < 24 };
-    if (gap === 1) return { label: `明天 ${time}`, short: time, tone, overdue: false, date: d, full };
-    if (gap < 7) return { label: `${WEEK_FMT.format(d)} ${time}`, short: time, tone, overdue: false, date: d, full };
-    return { label: `${DATE_FMT.format(d)} ${time}`, short: DATE_FMT.format(d), tone, overdue: false, date: d, full };
-  }
-
-  function greeting() {
-    const hour = new Date().getHours();
-    if (hour < 6) return '夜深了';
-    if (hour < 11) return '早上好';
-    if (hour < 13) return '中午好';
-    if (hour < 18) return '下午好';
-    return '晚上好';
-  }
-
-  function submissionState(sub) {
-    if (!sub) return { label: '未提交', tone: 'muted', done: false };
-    if (sub.excused) return { label: '已免交', tone: 'muted', done: true };
-    if (sub.graded === true || sub.workflow_state === 'graded' || sub.score != null) return { label: '已评分', tone: 'ok', done: true };
-    if (sub.submitted === true || sub.workflow_state === 'submitted' || sub.workflow_state === 'pending_review' || sub.submitted_at) {
-      return { label: '已提交', tone: 'info', done: true };
-    }
-    if (sub.missing) return { label: '缺交', tone: 'danger', done: false };
-    return { label: '未提交', tone: 'muted', done: false };
-  }
-
-  function htmlToText(html, max) {
-    if (!html) return '';
-    let text = '';
-    try {
-      text = new DOMParser().parseFromString(html, 'text/html').body.textContent || '';
-    } catch (e) {
-      text = String(html).replace(/<[^>]+>/g, ' ');
-    }
-    text = text.replace(/\s+/g, ' ').trim();
-    return max && text.length > max ? text.slice(0, max) + '…' : text;
-  }
-
-  /* ---------- Canvas 链接 / 富文本 ---------- */
 
   function canvasHref(path) {
-    if (!path) return '#';
-    if (/^https?:\/\//i.test(path)) return path;
-    return API.canvasOrigin() + (path.startsWith('/') ? path : '/' + path);
+    return safeUrl(path || '/', `${API.canvasOrigin()}/`, ['http:', 'https:']) || API.canvasOrigin();
   }
 
-  /** 把 Canvas 站内链接识别成可站内打开的目标 */
-  function internalTargetFromUrl(rawUrl) {
-    if (!rawUrl) return null;
-    let parsed;
-    try {
-      parsed = new URL(rawUrl, API.canvasOrigin() || location.origin);
-    } catch (e) {
-      return null;
-    }
-    const origin = API.canvasOrigin();
-    if (!origin || parsed.origin !== origin) return null;
-    const path = parsed.pathname;
-    let m;
-    if ((m = path.match(/^\/courses\/(\d+)\/pages\/([^/]+)/))) return { kind: 'page', courseId: m[1], slug: decodeURIComponent(m[2]) };
-    if ((m = path.match(/^\/courses\/(\d+)\/assignments\/(\d+)/))) return { kind: 'assignment', courseId: m[1], id: m[2] };
-    if ((m = path.match(/^\/courses\/(\d+)\/(?:discussion_topics|announcements)\/(\d+)/))) return { kind: 'announcement', courseId: m[1], id: m[2] };
-    if ((m = path.match(/^\/courses\/(\d+)\/files\/(\d+)/))) return { kind: 'file', courseId: m[1], id: m[2] };
-    if ((m = path.match(/^\/files\/(\d+)/))) return { kind: 'file', id: m[1] };
-    if ((m = path.match(/^\/courses\/(\d+)\/modules\/(\d+)/))) return { kind: 'course', courseId: m[1], tab: 'modules', moduleId: m[2] };
-    if ((m = path.match(/^\/courses\/(\d+)\/modules/))) return { kind: 'course', courseId: m[1], tab: 'modules' };
-    if ((m = path.match(/^\/courses\/(\d+)\/announcements\/?$/))) return { kind: 'course', courseId: m[1], tab: 'announcements' };
-    if ((m = path.match(/^\/courses\/(\d+)\/assignments\/?$/))) return { kind: 'course', courseId: m[1], tab: 'assignments' };
-    if ((m = path.match(/^\/courses\/(\d+)\/grades\/?$/))) return { kind: 'course', courseId: m[1], tab: 'grades' };
-    if ((m = path.match(/^\/courses\/(\d+)\/?$/))) return { kind: 'course', courseId: m[1] };
-    return null;
+  /** Canvas 给的地址（附件、外部链接）：不是正常网址就返回空，不放进 href */
+  function linkHref(url) {
+    return safeUrl(url, `${API.canvasOrigin()}/`);
   }
 
-  function sanitizeHtml(html) {
-    if (!html) return '';
-    let doc;
-    try {
-      doc = new DOMParser().parseFromString(`<div id="__root">${html}</div>`, 'text/html');
-    } catch (e) {
-      return esc(html);
+  /** 站内能打开的目标 → 这里的路由 */
+  function routeFor(target) {
+    if (!target || !target.courseId) return '';
+    const course = `#/course/${target.courseId}`;
+    switch (target.kind) {
+      case 'page': return target.slug ? `${course}/page/${encodeURIComponent(target.slug)}` : '';
+      case 'assignment': return `${course}/a/${target.id}`;
+      case 'announcement': return `${course}/ann/${target.id}`;
+      case 'course': return `${course}${target.tab ? `?tab=${target.tab}` : ''}${target.moduleId ? `&module=${target.moduleId}` : ''}`;
+      default: return '';
     }
-    const rootEl = doc.getElementById('__root');
-    if (!rootEl) return '';
-    const allowed = new Set([
-      'A', 'P', 'DIV', 'SPAN', 'BR', 'HR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'DEL', 'INS', 'MARK', 'SMALL',
-      'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE', 'CODE', 'SUB', 'SUP',
-      'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION', 'COLGROUP', 'COL',
-      'IMG', 'FIGURE', 'FIGCAPTION', 'DL', 'DT', 'DD', 'ABBR', 'CITE', 'Q', 'TIME', 'VIDEO', 'AUDIO', 'SOURCE',
-    ]);
-    const drop = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'LINK', 'META', 'BASE']);
-
-    const walk = (node) => {
-      for (const child of Array.from(node.childNodes)) {
-        if (child.nodeType === 3) continue;
-        if (child.nodeType !== 1) {
-          child.remove();
-          continue;
-        }
-        const tag = child.tagName;
-        if (drop.has(tag)) {
-          child.remove();
-          continue;
-        }
-        if (!allowed.has(tag)) {
-          walk(child);
-          child.replaceWith(...Array.from(child.childNodes));
-          continue;
-        }
-        for (const attr of Array.from(child.attributes)) {
-          const name = attr.name.toLowerCase();
-          const value = attr.value || '';
-          if (name.startsWith('on') || name === 'style' || name === 'srcdoc' || name === 'formaction') {
-            child.removeAttribute(attr.name);
-            continue;
-          }
-          if ((name === 'href' || name === 'src' || name === 'xlink:href') && /^\s*(javascript|data|vbscript):/i.test(value)) {
-            child.removeAttribute(attr.name);
-          }
-        }
-        // Canvas 富文本里的图片/链接常是相对路径，补上学校域名
-        for (const attr of ['href', 'src']) {
-          const value = child.getAttribute(attr);
-          if (!value) continue;
-          if (value.startsWith('//')) child.setAttribute(attr, 'https:' + value);
-          else if (value.startsWith('/')) child.setAttribute(attr, API.canvasOrigin() + value);
-        }
-        if (tag === 'A') {
-          const target = internalTargetFromUrl(child.getAttribute('href'));
-          if (target) {
-            child.setAttribute('data-internal', '1');
-            child.setAttribute('data-kind', target.kind);
-            child.setAttribute('data-course', target.courseId || '');
-            if (target.slug) child.setAttribute('data-slug', target.slug);
-            if (target.id) child.setAttribute('data-id', target.id);
-            if (target.tab) child.setAttribute('data-tab', target.tab);
-            if (target.moduleId) child.setAttribute('data-module', target.moduleId);
-            child.removeAttribute('target');
-            child.removeAttribute('rel');
-          } else {
-            child.setAttribute('target', '_blank');
-            child.setAttribute('rel', 'noopener noreferrer');
-          }
-        }
-        if (tag === 'IMG') {
-          child.setAttribute('loading', 'lazy');
-          child.setAttribute('referrerpolicy', 'no-referrer');
-          if (!child.getAttribute('alt')) child.setAttribute('alt', '');
-        }
-        if (tag === 'TABLE') {
-          const wrap = doc.createElement('div');
-          wrap.className = 'table-wrap';
-          child.replaceWith(wrap);
-          wrap.appendChild(child);
-        }
-        walk(child);
-      }
-    };
-    walk(rootEl);
-    return rootEl.innerHTML;
   }
 
   function toast(message, tone) {
@@ -504,359 +210,120 @@
     toast('正在准备下载…');
     try {
       const file = await API.file(fileId);
-      const url = file && file.url;
-      if (!url) throw new Error('没有下载地址');
+      const url = linkHref(file && file.url);
+      if (!url) {
+        toast(file && file.locked_for_user ? '这个文件还没开放下载' : '这个文件没有下载地址', 'danger');
+        return;
+      }
+      const label = file.display_name || file.filename || name || '文件';
       const a = document.createElement('a');
       a.href = url;
-      a.download = file.filename || name || 'file';
+      a.download = label;
       a.rel = 'noopener';
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
       a.remove();
-      toast(`开始下载：${file.filename || name || '文件'}`, 'ok');
+      toast(`开始下载：${label}`, 'ok');
     } catch (err) {
-      if (handleAuthError(err)) return;
-      toast('下载失败，正在用 Canvas 打开', 'danger');
-      if (fallback) window.open(fallback, '_blank', 'noopener');
+      if (err.kind === 'aborted') return;
+      if (err.kind === 'auth') return void sessionExpired();
+      if (err.kind === 'network' || !fallback) return void toast(err.message, 'danger');
+      toast('这里下载不了，正在用 Canvas 打开', 'danger');
+      window.open(fallback, '_blank', 'noopener');
     }
-  }
-
-  /* ============================ 缓存 ============================ */
-
-  const memCache = new Map();
-  const CACHE_KEY = 'canvas-lite.cache.v3';
-  const CACHE_LIMIT = 1800000;
-  const refreshing = new Set();
-  const inflight = new Map();
-  let persistTimer = null;
-  let prefetchRunning = false;
-
-  // 启动时恢复上次的数据：先秒开，再在后台悄悄更新
-  (function hydrateCache() {
-    try {
-      ['canvas-lite.cache.v2', 'canvas-lite.snapshot.v1'].forEach((key) => localStorage.removeItem(key));
-      const obj = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-      for (const [key, value] of Object.entries(obj || {})) {
-        if (value && value.at && Object.prototype.hasOwnProperty.call(value, 'data')) memCache.set(key, value);
-      }
-    } catch (e) { /* 缓存损坏就忽略 */ }
-  })();
-
-  function serializeCache(limit) {
-    const entries = Array.from(memCache.entries()).sort((a, b) => b[1].at - a[1].at);
-    const out = {};
-    let size = 0;
-    for (const [key, value] of entries) {
-      const json = JSON.stringify(value);
-      if (size + json.length > limit) continue;
-      out[key] = value;
-      size += json.length;
-    }
-    return JSON.stringify(out);
-  }
-
-  function persistCacheSoon() {
-    if (persistTimer) return;
-    persistTimer = setTimeout(() => {
-      persistTimer = null;
-      // 若浏览器 localStorage 配额吃紧，逐步减半淘汰最旧缓存，避免整份清空
-      for (const limit of [CACHE_LIMIT, Math.floor(CACHE_LIMIT / 2), Math.floor(CACHE_LIMIT / 4)]) {
-        try {
-          localStorage.setItem(CACHE_KEY, serializeCache(limit));
-          return;
-        } catch (e) { /* 尝试更小上限 */ }
-      }
-      try { localStorage.removeItem(CACHE_KEY); } catch (err) { /* ignore */ }
-    }, 400);
-  }
-
-  function peek(key) {
-    const hit = memCache.get(key);
-    return hit ? hit.data : undefined;
-  }
-
-  /** 有缓存就先返回（哪怕过期），同时后台刷新 —— 打开页面不再等网络 */
-  async function cached(key, ttl, loader, force) {
-    state.usedKeys.add(key);
-    if (!force) {
-      const hit = memCache.get(key);
-      if (hit) {
-        if (Date.now() - hit.at > ttl) scheduleRefresh(key, loader);
-        return hit.data;
-      }
-    }
-    return fetchInto(key, loader);
-  }
-
-  /** 同一个 key 的并发请求只发一次；预取和页面加载共用 */
-  function fetchInto(key, loader) {
-    if (inflight.has(key)) return inflight.get(key);
-    const promise = loader()
-      .then((data) => {
-        memCache.set(key, { at: Date.now(), data });
-        persistCacheSoon();
-        return data;
-      })
-      .finally(() => inflight.delete(key));
-    inflight.set(key, promise);
-    return promise;
-  }
-
-  async function prefetchKey(key, loader) {
-    const hit = memCache.get(key);
-    if (hit && Date.now() - hit.at < 120000) return;
-    try {
-      await fetchInto(key, loader);
-    } catch (e) { /* 预取失败不影响使用 */ }
-  }
-
-  function scheduleRefresh(key, loader) {
-    if (refreshing.has(key)) return;
-    refreshing.add(key);
-    setTimeout(async () => {
-      const before = JSON.stringify(peek(key));
-      try {
-        const data = await fetchInto(key, loader);
-        const activeEl = document.activeElement;
-        const typingInApp = activeEl && app.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName);
-        // 后台拿到新数据：底层页面正在用这份数据就原位重绘（不打断用户输入）
-        if (JSON.stringify(data) !== before && state.usedKeys.has(key) && !palette.classList.contains('open') && !typingInApp) {
-          if (key === 'courses') state.courses = sortCourses(data);
-          rerenderBase();
-        }
-      } catch (err) {
-        handleAuthError(err);
-      } finally {
-        refreshing.delete(key);
-      }
-    }, 50);
-  }
-
-  function clearCache() {
-    memCache.clear();
-    refreshing.clear();
-    try { localStorage.removeItem(CACHE_KEY); } catch (e) { /* ignore */ }
-  }
-
-  function prefetchCourses(courses) {
-    if (!courses || !courses.length || prefetchRunning) return;
-    const conn = navigator.connection || {};
-    if (conn.saveData) return;
-    const slow = /(^|-)2g$|(^|-)3g$/.test(conn.effectiveType || '');
-    const list = courses.slice(0, slow ? 2 : courses.length);
-    prefetchRunning = true;
-    // 一次只预取一个，避免把连接池占满、拖慢你正在看的页面
-    const run = async () => {
-      try {
-        for (let i = 0; i < list.length; i += 1) {
-          const course = list[i];
-          await prefetchKey(`assignments:${course.id}`, () => API.assignments(course.id));
-          if (i < 3) await prefetchKey(`modules:${course.id}`, () => API.modules(course.id));
-          if (i < 4) await prefetchKey(`groups:${course.id}`, () => API.assignmentGroups(course.id));
-        }
-      } finally {
-        prefetchRunning = false;
-      }
-    };
-    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 3000 });
-    else setTimeout(run, 1000);
-  }
-
-  async function mapLimit(items, limit, fn) {
-    const out = new Array(items.length);
-    let next = 0;
-    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
-        const i = next++;
-        out[i] = await fn(items[i], i);
-      }
-    });
-    await Promise.all(workers);
-    return out;
-  }
-
-  async function settle(promise) {
-    try {
-      return { ok: true, data: await promise };
-    } catch (error) {
-      return { ok: false, error };
-    }
-  }
-
-  function isAuthError(err) {
-    return !!err && (err.kind === 'auth' || err.status === 401);
-  }
-
-  function handleAuthError(err) {
-    if (!isAuthError(err)) return false;
-    API.setConfig({ token: '' });
-    toast('令牌已失效，请重新填写', 'danger');
-    go('#/setup', { replace: true, reset: true });
-    return true;
   }
 
   /* ============================ 数据 ============================ */
 
-  function sortCourses(courses) {
-    const list = (courses || []).slice();
-    list.sort((a, b) => {
-      const fa = a.is_favorite ? 0 : 1;
-      const fb = b.is_favorite ? 0 : 1;
-      if (fa !== fb) return fa - fb;
-      return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
-    });
-    return list;
+  const MIN = 60000;
+  const FEED_DAYS = 45;
+
+  /** 所有数据源：叫什么、多久算旧、怎么取。页面、预取、刷新按钮都用这一份 */
+  const DATA = {
+    profile: { key: 'profile', ttl: 10 * MIN, get: () => API.profile() },
+    courses: { key: 'courses', ttl: 2 * MIN, get: () => API.courses() },
+    planner: { key: 'planner', ttl: MIN, get: () => API.planner(isoDay(-14), isoDay(28)) },
+    todo: { key: 'todo', ttl: MIN, get: () => API.todo() },
+    feed: {
+      key: 'feed',
+      ttl: 2 * MIN,
+      get() {
+        const ids = courses().map((c) => c.id);
+        state.feedIds = ids.join();
+        return API.allAnnouncements(ids, { start: isoDay(-FEED_DAYS), end: isoDay(1) });
+      },
+    },
+    assignments: (c) => ({ key: `assignments:${c}`, ttl: MIN, get: () => API.assignments(c) }),
+    groups: (c) => ({ key: `groups:${c}`, ttl: 2 * MIN, get: () => API.assignmentGroups(c) }),
+    modules: (c) => ({ key: `modules:${c}`, ttl: 2 * MIN, get: () => API.modules(c) }),
+    announcements: (c) => ({ key: `announcements:${c}`, ttl: 2 * MIN, get: () => API.announcements(c) }),
+    tabs: (c) => ({ key: `tabs:${c}`, ttl: 360 * MIN, get: () => API.tabs(c) }),
+    assignment: (c, id) => ({ key: `assignment:${c}:${id}`, ttl: MIN / 2, get: () => API.assignment(c, id) }),
+    page: (c, slug) => ({ key: `page:${c}:${slug}`, ttl: 5 * MIN, get: () => API.page(c, slug) }),
+    front: (c) => ({ key: `front:${c}`, ttl: 5 * MIN, get: () => API.frontPage(c) }),
+    topic: (c, id) => ({ key: `ann:${c}:${id}`, ttl: 5 * MIN, get: () => API.announcement(c, id) }),
+  };
+
+  const store = window.CanvasStore.createStore({
+    storage: (() => { try { return window.localStorage; } catch (e) { return null; } })(),
+    onChange: dataChanged,
+    onAuthError: sessionExpired,
+  });
+
+  const peekList = (source) => store.peek(source.key) || [];
+
+  let courseMemo = { raw: undefined, list: [], colors: new Map() };
+  function courseInfo() {
+    const raw = store.peek('courses');
+    if (raw !== courseMemo.raw) {
+      const list = sortCourses(raw);
+      courseMemo = { raw, list, colors: courseColorIndex(list, COLORS.length) };
+    }
+    return courseMemo;
   }
 
-  async function loadCourses(force) {
-    const list = await cached('courses', 120000, () => API.courses(), force);
-    const sorted = sortCourses(list);
-    if (list && list.truncated) Object.defineProperty(sorted, 'truncated', { value: true });
-    state.courses = sorted;
-    return state.courses;
-  }
+  const courses = () => courseInfo().list;
 
   function findCourse(id) {
-    const key = String(id);
-    return (state.courses || []).find((c) => String(c.id) === key) || null;
+    return courses().find((c) => String(c.id) === String(id)) || null;
   }
 
-  async function ensureProfile(force) {
-    if (state.profile && !force) return state.profile;
-    state.profile = await cached('profile', 600000, () => API.profile(), force);
-    return state.profile;
+  function colorOf(courseId) {
+    const index = courseInfo().colors.get(String(courseId));
+    return index === undefined ? 'var(--faint)' : COLORS[index];
   }
 
-  function loadPlanner(force) {
-    return cached('planner', 60000, () => API.planner(isoDay(-14), isoDay(28)), force);
+  /** 已经在手上的作业：先看作业列表，没有再看成绩分组里带的 */
+  function cachedAssignment(courseId, id) {
+    const same = (a) => !!a && String(a.id) === String(id);
+    return peekList(DATA.assignments(courseId)).find(same)
+      || peekList(DATA.groups(courseId)).flatMap((g) => g.assignments || []).find(same) || null;
   }
 
-  function loadTodo(force) {
-    return cached('todo', 60000, () => API.todo(), force);
+  let dataVersion = 0;
+  let agendaMemo = { stamp: '', list: null };
+  /** 「今天」的时间线；Planner 和 To-do 都还没拿到过就返回 null */
+  function agendaNow() {
+    const planner = store.peek('planner');
+    const todo = store.peek('todo');
+    if (!planner && !todo) return null;
+    const stamp = `${dataVersion}:${Math.floor(Date.now() / 30000)}`;
+    if (agendaMemo.stamp !== stamp) agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment }) };
+    return agendaMemo.list;
   }
 
-  function loadFeed(courses, force) {
-    const ids = (courses || []).map((c) => c.id);
-    if (!ids.length) return Promise.resolve([]);
-    return cached('feed', 120000, () => API.allAnnouncements(ids, isoDay(-45)), force);
+  let feedMemo = { raw: undefined, list: [] };
+  function feedItems() {
+    const raw = store.peek('feed');
+    if (raw !== feedMemo.raw) feedMemo = { raw, list: newestFirst((raw || []).map((a) => normalizeAnnouncement(a))) };
+    return feedMemo.list;
   }
 
-  function plannerTypeLabel(type, p) {
-    if (type === 'quiz') return '测验';
-    if (type === 'discussion_topic') return '讨论';
-    if (type === 'calendar_event') return '日程';
-    if (type === 'announcement') return '公告';
-    if (type === 'wiki_page') return '页面';
-    if (type === 'planner_note') return '备忘';
-    if (type === 'assignment') return p && p.submission_types && p.submission_types.includes('online_quiz') ? '测验' : '作业';
-    return '事项';
-  }
-
-  const TYPE_ICON = { 作业: 'pen', 测验: 'quiz', 讨论: 'chat', 日程: 'event', 公告: 'megaphone', 页面: 'page', 备忘: 'pen', 事项: 'pen' };
-
-  /** 把 Planner + To-do 合成一条时间线 */
-  function buildAgenda(planner, todo) {
-    const map = new Map();
-    const add = (item) => {
-      if (!item || !item.title) return;
-      const key = `${item.courseId || ''}:${item.assignmentId || item.title}`;
-      if (map.has(key)) return;
-      map.set(key, item);
-    };
-
-    (planner || []).forEach((entry) => {
-      const p = entry.plannable || {};
-      const type = entry.plannable_type || '';
-      if (type === 'announcement') return; // 公告单独在「公告」里看
-      const dueAt = p.due_at || p.todo_date || p.start_at || entry.plannable_date || null;
-      const courseId = entry.course_id != null ? entry.course_id : p.course_id;
-      const sub = entry.submissions || p.submission || null;
-      const typeLabel = plannerTypeLabel(type, p);
-      const assignmentId = type === 'assignment' ? p.id : p.assignment_id;
-      const actionable = type !== 'calendar_event' && type !== 'wiki_page';
-      const st = actionable ? submissionState(sub || null) : null;
-      const done = !!(entry.planner_override && entry.planner_override.marked_complete) || (st ? st.done : false);
-      add({
-        title: p.title || p.name || '未命名事项',
-        courseId,
-        assignmentId,
-        dueAt,
-        type,
-        typeLabel,
-        points: p.points_possible,
-        actionable,
-        done,
-        state: st,
-        href: courseId && assignmentId ? `#/course/${courseId}/a/${assignmentId}` : null,
-        external: entry.html_url ? canvasHref(entry.html_url) : null,
-      });
-    });
-
-    (todo || []).forEach((entry) => {
-      const a = entry.assignment || {};
-      if (!a.name || entry.type === 'grading') return;
-      const courseId = entry.course_id || a.course_id;
-      add({
-        title: a.name,
-        courseId,
-        assignmentId: a.id,
-        dueAt: a.due_at || null,
-        type: 'assignment',
-        typeLabel: a.submission_types && a.submission_types.includes('online_quiz') ? '测验' : '作业',
-        points: a.points_possible,
-        actionable: true,
-        done: false,
-        state: { label: '待提交', tone: 'muted', done: false },
-        href: courseId && a.id ? `#/course/${courseId}/a/${a.id}` : null,
-        external: entry.html_url ? canvasHref(entry.html_url) : null,
-      });
-    });
-
-    const now = Date.now();
-    const list = Array.from(map.values()).filter((item) => {
-      const t = item.dueAt ? new Date(item.dueAt).getTime() : null;
-      if (t == null) return !item.done;
-      if (t < now) return item.actionable && !item.done && now - t < 14 * DAY;
-      return true;
-    });
-    list.forEach((item) => {
-      item.due = dueMeta(item.dueAt, item.done);
-      item.overdue = item.due.overdue && item.actionable && !item.done;
-    });
-    list.sort((a, b) => {
-      if (!a.dueAt) return 1;
-      if (!b.dueAt) return -1;
-      return new Date(a.dueAt) - new Date(b.dueAt);
-    });
-    return list;
-  }
-
-  function agendaFromCache() {
-    const planner = peek('planner');
-    const todo = peek('todo');
-    if (planner === undefined && todo === undefined) return null;
-    return buildAgenda(planner || [], todo || []);
-  }
-
-  function feedFromCache() {
-    const feed = peek('feed');
-    return Array.isArray(feed) ? feed.map(normalizeAnnouncement) : null;
-  }
-
-  function normalizeAnnouncement(a, courseId) {
-    const cid = courseId || a.course_id || String(a.context_code || '').replace(/^course_/, '') || '';
-    return {
-      id: a.id,
-      courseId: cid,
-      title: a.title || '无标题',
-      message: a.message || '',
-      postedAt: a.posted_at || a.delayed_post_at || a.created_at,
-      author: (a.author && a.author.display_name) || a.user_name || '',
-      readState: a.read_state,
-      htmlUrl: a.html_url,
-      raw: a,
-    };
+  const excerpts = new WeakMap();
+  function excerpt(a) {
+    if (!excerpts.has(a.raw)) excerpts.set(a.raw, toText(a.message, 120));
+    return excerpts.get(a.raw);
   }
 
   function isUnread(item) {
@@ -867,30 +334,132 @@
   }
 
   function badges() {
-    const agenda = agendaFromCache() || [];
-    const urgent = agenda.filter((i) => !i.done && (i.overdue || (i.due.date && dayDiff(i.due.date) === 0))).length;
-    const feed = feedFromCache() || [];
-    return { home: urgent, feed: feed.filter(isUnread).length };
+    const urgent = (agendaNow() || []).filter((i) => i.actionable && !i.done && (i.overdue || (!i.closed && i.day && dayDiff(i.day) === 0)));
+    return { home: urgent.length, feed: feedItems().filter(isUnread).length };
+  }
+
+  /* ---------- 数据变了 → 重画用到它的地方 ---------- */
+
+  const dirty = new Set();
+  let repaintTimer = 0;
+
+  function dataChanged(key) {
+    dataVersion += 1;
+    dirty.add(key);
+    // 课程列表变了（开学新加的课），公告要按新名单重取
+    if ((key === 'courses' || key === 'feed') && state.feedIds !== null && state.feedIds !== courses().map((c) => c.id).join()) store.refresh([DATA.feed]);
+    // 几份数据常常前后脚回来，攒一下一起画
+    if (!repaintTimer) repaintTimer = setTimeout(repaintDirty, 16);
+  }
+
+  function repaintDirty() {
+    repaintTimer = 0;
+    const keys = Array.from(dirty);
+    dirty.clear();
+    if (!API.isConfigured()) return;
+    const uses = (area) => keys.some((key) => area.watching.has(key));
+    if (uses(base)) paintBase();
+    else updateChrome();
+    if (detail.open && uses(detail)) paintDetail();
+    if (!palette.hidden) runSearch();
+    if (keys.includes('courses')) prefetchSoon();
+  }
+
+  /** 切回前台、网络恢复、停留久了：旧了的数据更新一遍，「几分钟前」这类字样也跟着走 */
+  function renewVisible() {
+    if (document.hidden || !API.isConfigured()) return;
+    paintBase({ renew: true });
+    if (detail.open) paintDetail({ renew: true });
+    prefetchSoon();
+  }
+
+  /** 刷新按钮、重试按钮：只更新这一块用到的数据 */
+  async function refreshArea(area, { failedOnly = false } = {}) {
+    const all = Array.from(area.sources.values());
+    const failed = all.filter((source) => store.status(source.key).error);
+    const sources = failedOnly && failed.length ? failed : all;
+    if (!sources.length) return;
+    const pending = store.refresh(sources);
+    if (area === base) paintBase();
+    else paintDetail();
+    await pending;
+    if (!API.isConfigured()) return;
+    // 学校关掉的功能（比如 Planner）每次都会失败，点「刷新」时不用每次都报
+    const error = sources.map((source) => store.status(source.key).error).find((err) => err && (failedOnly || !DENIED.has(err.kind)));
+    toast(error ? error.message : '已更新', error ? 'danger' : 'ok');
+  }
+
+  /* ---------- 预取 ---------- */
+
+  let prefetchTimer = 0;
+  let prefetching = false;
+
+  function prefetchSoon() {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(prefetch, 1000);
+  }
+
+  function prefetchList() {
+    const { saveData, effectiveType = '' } = navigator.connection || {};
+    const list = courses();
+    if (saveData || !list.length) return [];
+    const out = [DATA.planner, DATA.todo, DATA.feed].map((source) => [source, 5 * MIN]); // 角标要用，看着哪一页都保持更新
+    const here = base.courseId;
+    if (here) [DATA.assignments, DATA.announcements, DATA.modules, DATA.groups].forEach((source) => out.push([source(here)]));
+    list.slice(0, /[23]g/.test(effectiveType) ? 2 : list.length).forEach((c, i) => {
+      out.push([DATA.assignments(c.id)]);
+      if (i < 4) out.push([DATA.groups(c.id)]);
+      if (i < 3) out.push([DATA.modules(c.id)]);
+    });
+    return out;
+  }
+
+  /** 一次只预取一个：不和正在看的页面抢连接，也不把 Canvas 的额度用光 */
+  async function prefetch() {
+    if (prefetching) return;
+    prefetching = true;
+    const { token } = config;
+    const tried = new Set();
+    try {
+      for (;;) {
+        // 每次重新排：中途换了页面，就先取新页面要用的
+        const next = prefetchList().find(([source]) => !tried.has(source.key));
+        if (!next || document.hidden || navigator.onLine === false || config.token !== token || API.isRateLow()) break;
+        tried.add(next[0].key);
+        await store.prefetch(...next);
+      }
+    } finally {
+      prefetching = false;
+    }
+  }
+
+  /* ---------- 登录状态 ---------- */
+
+  function sessionExpired() {
+    if (!API.isConfigured()) return;
+    API.setConfig({ token: '' });
+    API.cancelAll();
+    state.setupNotice = '令牌已失效，可能是过期了，或者在 Canvas 里被删掉了。重新生成一个粘贴进来就行。';
+    render();
+  }
+
+  function logout() {
+    API.clearConfig();
+    API.cancelAll();
+    store.clear();
+    state.feedIds = null;
+    state.returnTo = null;
+    toast('已退出登录');
+    go('#/setup', { replace: true, reset: true });
   }
 
   /* ============================ 路由 ============================ */
 
   function parseHash(hash) {
     const raw = String(hash || '').replace(/^#/, '') || '/home';
-    const [path, queryPart] = raw.split('?');
-    return { path: path || '/home', query: new URLSearchParams(queryPart || ''), hash: '#' + raw };
-  }
-
-  function go(hash, { replace = false, reset = false } = {}) {
-    if (hash === location.hash) {
-      render();
-      return;
-    }
-    const from = replace ? (history.state && history.state.canvasLiteFrom) : (location.hash || '#/home');
-    const entry = { canvasLiteFrom: reset ? null : from };
-    if (replace) history.replaceState(entry, '', hash);
-    else history.pushState(entry, '', hash);
-    render();
+    const cut = raw.indexOf('?');
+    const path = cut < 0 ? raw : raw.slice(0, cut);
+    return { path: path || '/home', query: new URLSearchParams(cut < 0 ? '' : raw.slice(cut + 1)), hash: '#' + raw };
   }
 
   const COURSE_TABS = [['overview', '概览'], ['assignments', '作业'], ['announcements', '公告'], ['modules', '模块'], ['grades', '成绩']];
@@ -898,12 +467,13 @@
 
   function courseTab(query) {
     const tab = query.get('tab');
-    if (tab === 'home') return 'overview';
     return COURSE_TAB_KEYS.includes(tab) ? tab : 'overview';
   }
 
+  const tabHref = (courseId, tab) => `#/course/${esc(courseId)}${tab === 'overview' ? '' : `?tab=${tab}`}`;
+
   const BASE_ROUTES = [
-    { re: /^\/setup\/?$/, view: setupView, nav: null, chrome: false },
+    { re: /^\/setup\/?$/, view: setupView, nav: null },
     { re: /^\/home\/?$/, view: todayView, nav: 'home' },
     { re: /^\/courses\/?$/, view: coursesView, nav: 'courses' },
     { re: /^\/course\/(\d+)\/?$/, view: courseView, nav: 'courses' },
@@ -937,97 +507,212 @@
   }
 
   /** 冷启动直接打开详情时，底下垫一个合理的页面 */
-  function baseForDetail(detail, query) {
-    const courseId = detail.params[0];
+  function baseForDetail(matched, query) {
     const from = query.get('from');
     if (from === 'today') return '#/home';
     if (from === 'feed') return '#/feed';
-    let tab = COURSE_TAB_KEYS.includes(from) ? from : null;
-    if (!tab) tab = { a: 'assignments', page: 'modules', ann: 'announcements', front: 'overview' }[detail.kind] || 'overview';
-    return `#/course/${courseId}${tab === 'overview' ? '' : '?tab=' + tab}`;
+    const fallback = { a: 'assignments', page: 'modules', ann: 'announcements', front: 'overview' }[matched.kind];
+    return `#/course/${matched.params[0]}${from === 'overview' || fallback === 'overview' ? '' : `?tab=${COURSE_TAB_KEYS.includes(from) ? from : fallback}`}`;
   }
 
-  async function render() {
+  /* ---------- 历史记录与滚动位置 ---------- */
+
+  // 滚动位置自己管：后退时页面是重新画的，浏览器记的位置对不上
+  try { history.scrollRestoration = 'manual'; } catch (e) { /* 老浏览器忽略 */ }
+
+  const scrollMemo = new Map();
+  try { JSON.parse(sessionStorage.getItem(SCROLL_KEY) || '[]').forEach(([id, y]) => scrollMemo.set(id, y)); } catch (e) { /* 忽略 */ }
+
+  let entrySeq = 0;
+  function newEntryId() {
+    entrySeq += 1;
+    return `${Date.now().toString(36)}-${entrySeq}`;
+  }
+
+  // 后退回来要恢复到的位置（页面、详情面板各一个）。数据没到齐、页面还不够长时先记着，画出来了再滚过去
+  const want = { page: 0, panel: 0 };
+
+  function rememberScroll() {
+    if (state.entry) scrollMemo.set(state.entry, { page: Math.round(window.scrollY), panel: Math.round(panelBody.scrollTop) });
+  }
+
+  /** 换到另一条历史记录后调用：认领它的编号，没有就发一个 */
+  function adoptEntry() {
+    const current = history.state || {};
+    if (!current.canvasLiteId) history.replaceState({ ...current, canvasLiteId: newEntryId() }, '');
+    state.entry = history.state.canvasLiteId;
+  }
+
+  function applyScroll() {
+    if (want.page) {
+      window.scrollTo(0, want.page);
+      if (Math.abs(window.scrollY - want.page) < 4) want.page = 0;
+    }
+    if (want.panel) {
+      panelBody.scrollTop = want.panel;
+      if (Math.abs(panelBody.scrollTop - want.panel) < 4) want.panel = 0;
+    }
+  }
+
+  /** 详情面板底下现在垫着的页面；登录页不算 */
+  const currentBase = () => (base.hash && base.view !== setupView ? base.hash : null);
+
+  function go(hash, { replace = false, reset = false } = {}) {
+    if (hash === location.hash) {
+      closeOverlays();
+      if (detail.open) return void paintDetail({ renew: true });
+      window.scrollTo({ top: 0, behavior: smooth() });
+      return void paintBase({ renew: true });
+    }
+    rememberScroll();
+    const here = history.state || {};
+    const entry = {
+      canvasLiteId: newEntryId(),
+      canvasLiteFrom: reset ? null : replace ? here.canvasLiteFrom : location.hash || '#/home',
+      canvasLiteBase: isDetailHash(hash) ? currentBase() : null,
+    };
+    if (replace) history.replaceState(entry, '', hash);
+    else history.pushState(entry, '', hash);
+    state.entry = entry.canvasLiteId;
+    render();
+  }
+
+  function render(scroll = { page: 0, panel: 0 }) {
     const route = parseHash(location.hash);
     state.renderedUrl = location.href;
     closeOverlays();
 
     if (!API.isConfigured() && route.path !== '/setup') {
-      go('#/setup', { replace: true, reset: true });
-      return;
+      if (!state.returnTo) state.returnTo = route.hash;
+      return void go('#/setup', { replace: true, reset: true });
     }
-    if (API.isConfigured() && route.path === '/setup') {
-      go('#/home', { replace: true, reset: true });
-      return;
-    }
+    if (API.isConfigured() && route.path === '/setup') return void go('#/home', { replace: true, reset: true });
     for (const [re, to] of LEGACY) {
-      if (re.test(route.path)) {
-        const target = to(route.query);
-        if (target) {
-          go(target, { replace: true });
-          return;
-        }
-      }
+      const target = re.test(route.path) && to(route.query);
+      if (target) return void go(target, { replace: true });
     }
 
-    const detail = matchRoute(DETAIL_ROUTES, route.path);
-    if (detail) {
-      if (!state.baseHash || isDetailHash(state.baseHash)) renderBase(baseForDetail(detail, route.query));
-      openPanel();
-      renderDetail(detail, route);
+    const matched = matchRoute(DETAIL_ROUTES, route.path);
+    if (matched) {
+      const under = (history.state && history.state.canvasLiteBase) || currentBase() || baseForDetail(matched, route.query);
+      if (under !== base.hash) renderBase(under, scroll.page);
+      openDetail(matched, route, scroll.panel);
       return;
     }
 
-    closePanel();
-    if (route.hash === state.baseHash && !state.needRefresh) {
-      updateChrome();
-      return;
-    }
-    renderBase(route.hash);
-  }
-
-  function rerenderBase() {
-    if (!state.baseHash) return;
-    state.keepScroll = true;
-    renderBase(state.baseHash);
-  }
-
-  async function renderBase(hash) {
-    const route = parseHash(hash);
-    const matched = matchRoute(BASE_ROUTES, route.path);
-    const seq = ++state.baseSeq;
-    const keepScroll = state.keepScroll;
-    state.keepScroll = false;
-    state.baseHash = route.hash;
-    state.usedKeys = new Set();
-    if (!keepScroll) window.scrollTo({ top: 0 });
-
-    if (!matched) {
-      state.baseNav = null;
-      updateChrome();
-      app.innerHTML = `<div class="page">${emptyState('alert', '页面不存在', '', '<a class="btn" href="#/home">回到今天</a>')}</div>`;
-      return;
-    }
-    state.baseNav = matched.nav;
-    state.baseCourse = route.path.match(/^\/course\/(\d+)/)?.[1] || null;
-    root.classList.toggle('no-chrome', matched.chrome === false);
+    closeDetail();
+    if (route.hash !== base.hash) return void renderBase(route.hash, scroll.page);
     updateChrome();
-
-    const force = state.needRefresh;
-    state.needRefresh = false;
-    try {
-      await matched.view({ params: matched.params, query: route.query, seq, force, keepScroll });
-    } catch (err) {
-      if (seq !== state.baseSeq) return;
-      if (handleAuthError(err)) return;
-      console.error(err);
-      app.innerHTML = `<div class="page">${errorBox(err)}</div>`;
-    }
-    if (seq === state.baseSeq) updateChrome();
+    updateTitle();
   }
 
-  function stale(seq) {
-    return seq !== state.baseSeq;
+  window.addEventListener('popstate', () => {
+    rememberScroll();
+    adoptEntry();
+    render(scrollMemo.get(state.entry));
+  });
+  window.addEventListener('hashchange', () => {
+    if (state.renderedUrl !== location.href) render();
+  });
+  window.addEventListener('pagehide', () => {
+    rememberScroll();
+    try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(Array.from(scrollMemo).slice(-50))); } catch (e) { /* 忽略 */ }
+  });
+  // 数据没到齐时会等着恢复滚动位置；用户已经自己动了就别再拉回去
+  ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => { want.page = 0; want.panel = 0; }, { passive: true }));
+
+  /* ============================ 画页面 ============================ */
+
+  /** 两块各自更新的区域。sources = 这次用到、可以刷新的数据；watching = 变了就要重画的 */
+  const createArea = () => ({ view: null, params: [], query: new URLSearchParams(), hash: null, title: '', sources: new Map(), watching: new Set() });
+  const base = { ...createArea(), nav: null, courseId: null, scrollToId: '' };
+  const detail = { ...createArea(), open: false, focusHeading: false };
+
+  function draw(area, renew) {
+    const sources = new Map();
+    const watching = new Set();
+    const context = {
+      params: area.params,
+      query: area.query,
+      /** 读一份数据；没有或者旧了会自动去取，取回来后这一块重画 */
+      use(source) {
+        sources.set(source.key, source);
+        watching.add(source.key);
+        return store.use(source, { renew });
+      },
+      /** 有就用，没有也不去取；变了同样会重画 */
+      peek(source) {
+        watching.add(source.key);
+        return store.peek(source.key);
+      },
+    };
+    let out;
+    try {
+      out = area.view(context);
+    } catch (err) {
+      console.error(err);
+      const box = errorBox({ message: '这一页没能显示出来', kind: 'broken' });
+      out = { title: '出错了', html: area === base ? page(box) : box };
+    }
+    Object.assign(area, { sources, watching, title: out.title || '' });
+    return out;
+  }
+
+  function showBusy(area, el) {
+    const busy = Array.from(area.sources.keys()).some((key) => store.status(key).refreshing);
+    $$('[data-action="refresh"]', el).forEach((btn) => btn.classList.toggle('is-busy', busy));
+  }
+
+  function updateTitle() {
+    const title = detail.open ? detail.title : base.title;
+    document.title = title ? `${title} · Canvas Lite` : 'Canvas Lite';
+  }
+
+  /** renew：旧了的数据顺便更新；reset：换了页面，整个重写而不是原位更新 */
+  function paintBase({ renew = false, reset = false } = {}) {
+    if (base.view === setupView && !reset) return; // 登录表单填到一半不能动
+    const out = draw(base, renew);
+    if (reset) app.innerHTML = out.html;
+    else patch(app, out.html);
+    showBusy(base, app);
+    updateChrome();
+    updateTitle();
+    if (detail.open) highlightActiveRow();
+    applyScroll();
+    const focus = base.scrollToId && document.getElementById(base.scrollToId);
+    if (focus) {
+      base.scrollToId = '';
+      setTimeout(() => focus.scrollIntoView({ block: 'start', behavior: smooth() }), 60);
+    }
+  }
+
+  function renderBase(hash, scroll = 0) {
+    const route = parseHash(hash);
+    const matched = matchRoute(BASE_ROUTES, route.path) || { view: notFoundView, nav: null, params: [] };
+    Object.assign(base, {
+      hash: route.hash,
+      view: matched.view,
+      params: matched.params,
+      query: route.query,
+      nav: matched.nav,
+      courseId: matched.view === courseView ? matched.params[0] : null,
+      scrollToId: route.query.get('module') ? `module-${route.query.get('module')}` : '',
+    });
+    state.courseFilter = '';
+    want.page = 0;
+    root.classList.toggle('no-chrome', matched.view === setupView);
+    paintBase({ renew: true, reset: true });
+    window.scrollTo(0, 0);
+    want.page = scroll;
+    applyScroll();
+    if (matched.view === setupView) return void $('#f-token').focus();
+    // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上
+    if (document.activeElement === document.body) app.focus({ preventScroll: true });
+    prefetchSoon();
+  }
+
+  function notFoundView() {
+    return { title: '页面不存在', html: page(emptyState('alert', '页面不存在', '', '<a class="btn" href="#/home">回到今天</a>')) };
   }
 
   /* ============================ 外框：侧栏 / 底栏 ============================ */
@@ -1040,43 +725,42 @@
   ];
 
   function updateChrome() {
-    const configured = API.isConfigured() && !root.classList.contains('no-chrome');
-    sidebar.hidden = !configured;
-    tabbar.hidden = !configured;
-    document.body.classList.toggle('has-chrome', configured);
-    if (!configured) return;
+    const visible = API.isConfigured() && !root.classList.contains('no-chrome');
+    sidebar.hidden = !visible;
+    tabbar.hidden = !visible;
+    document.body.classList.toggle('has-chrome', visible);
+    if (!visible) return;
 
-    const b = badges();
-    const active = state.baseNav;
-    const badge = (key) => (b[key] ? `<span class="badge" aria-label="${b[key]} 项">${b[key] > 99 ? '99+' : b[key]}</span>` : '');
+    const count = badges();
+    const active = base.nav;
+    const badge = (key) => (count[key] ? `<span class="badge" aria-label="${count[key]} 项">${count[key] > 99 ? '99+' : count[key]}</span>` : '');
 
-    tabbar.innerHTML = NAV.map(([key, label, ic, href]) => `
+    patch(tabbar, NAV.map(([key, label, ic, href]) => `
       <a href="${href}" data-nav="${key}" class="${active === key ? 'active' : ''}" ${active === key ? 'aria-current="page"' : ''}>
         <span class="tab-ico">${icon(ic)}${badge(key)}</span><span>${label}</span>
-      </a>`).join('');
+      </a>`).join(''));
 
-    const courses = state.courses || [];
-    const currentTab = state.baseCourse ? courseTab(parseHash(state.baseHash).query) : 'overview';
-    const tabSuffix = currentTab === 'overview' ? '' : `?tab=${currentTab}`;
-    const profile = state.profile;
+    const list = courses();
+    const tab = base.courseId ? courseTab(base.query) : 'overview';
+    const profile = store.peek('profile');
     const themeIcon = { auto: 'monitor', light: 'sun', dark: 'moon' }[config.theme || 'auto'];
 
-    sidebar.innerHTML = `
+    patch(sidebar, `
       <div class="sb-top">
         <a class="sb-brand" href="#/home">${logoSvg()}<span>Canvas Lite</span></a>
         <button class="sb-search" data-action="search" type="button">${icon('search')}<span>搜索</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd></button>
       </div>
       <nav class="sb-nav" aria-label="主导航">
-        ${NAV.map(([key, label, ic, href]) => `
-          <a href="${href}" data-nav="${key}" class="${active === key && !(key === 'courses' && state.baseCourse) ? 'active' : ''}">
-            ${icon(ic)}<span>${label}</span>${badge(key)}
-          </a>`).join('')}
+        ${NAV.map(([key, label, ic, href]) => {
+          const on = active === key && !(key === 'courses' && base.courseId);
+          return `<a href="${href}" data-nav="${key}" class="${on ? 'active' : ''}" ${on ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span>${badge(key)}</a>`;
+        }).join('')}
       </nav>
-      ${courses.length ? `<div class="sb-label">我的课程</div>
+      ${list.length ? `<div class="sb-label">我的课程</div>
       <nav class="sb-courses" id="course-links" aria-label="切换课程">
-        ${courses.map((c) => `
-          <a href="#/course/${esc(c.id)}${tabSuffix}" data-course="${esc(c.id)}" ${String(c.id) === state.baseCourse ? 'aria-current="true"' : ''} title="${esc(c.name)}">
-            <span class="dot" style="--c:${courseColor(c)}"></span>
+        ${list.map((c) => `
+          <a href="${tabHref(c.id, tab)}" data-course="${esc(c.id)}" ${String(c.id) === base.courseId ? 'aria-current="true"' : ''} title="${esc(c.name)}">
+            <span class="dot" style="--c:${colorOf(c.id)}"></span>
             <span class="sb-course-text"><b>${esc(courseCode(c))}</b><small>${esc(splitCourseTitle(c).name)}</small></span>
           </a>`).join('')}
       </nav>` : '<div class="sb-courses"></div>'}
@@ -1086,7 +770,7 @@
           ${icon('settings', 'sb-user-ico')}
         </a>
         <button class="icon-btn" data-action="cycle-theme" type="button" aria-label="切换外观" title="切换外观">${icon(themeIcon)}</button>
-      </div>`;
+      </div>`);
   }
 
   function logoSvg() {
@@ -1098,42 +782,51 @@
     return `<header class="page-header">
       <div class="ph-text">
         <h1>${esc(title)}</h1>
-        ${sub ? `<p class="ph-sub">${sub}</p>` : ''}
+        ${sub ? `<div class="ph-sub">${sub}</div>` : ''}
       </div>
       <div class="ph-actions">
         ${actions}
         <button class="icon-btn only-mobile" data-action="search" type="button" aria-label="搜索">${icon('search')}</button>
         <button class="icon-btn" data-action="refresh" type="button" aria-label="刷新数据" title="刷新">${icon('refresh')}</button>
-        <a class="avatar-btn only-mobile" href="#/me" aria-label="我的与设置">${avatarHtml(state.profile, 32)}</a>
+        <a class="avatar-btn only-mobile" href="#/me" aria-label="我的与设置">${avatarHtml(store.peek('profile'), 32)}</a>
       </div>
     </header>`;
   }
 
   /* ============================ 通用片段 ============================ */
 
+  function page(html, cls = '') {
+    return `<div class="page ${cls}">${html}</div>`;
+  }
+
   function chip(tone, label) {
     return `<span class="chip chip-${tone}">${esc(label)}</span>`;
   }
 
-  function emptyState(iconName, title, hint, extra) {
+  function emptyState(iconName, title, hint = '', extra = '') {
     return `<div class="empty">
       <div class="empty-icon">${icon(iconName)}</div>
       <p class="empty-title">${esc(title)}</p>
       ${hint ? `<p class="empty-hint">${esc(hint)}</p>` : ''}
-      ${extra || ''}
+      ${extra}
     </div>`;
   }
 
+  function errorHint(err) {
+    if (err.kind === 'rate') return 'Canvas 对每个账号每 10 分钟有请求上限，等几分钟再刷新即可。';
+    if (err.kind === 'network') {
+      if (navigator.onLine === false) return '现在没有网络，连上以后会自动重试。';
+      return API.isLocalServer() || config.proxyUrl ? '' : '这个网址没有配套的代理，浏览器不能直接读取 Canvas。请用本地服务或 Cloudflare Pages 部署的地址打开。';
+    }
+    if (err.kind === 'broken') return '可以刷新页面试试；一直这样的话，到「设置」里清除本地缓存。';
+    return '';
+  }
+
   function errorBox(err) {
-    const message = (err && err.message) || '出了点问题';
-    const hint = err && err.kind === 'network'
-      ? '检查网络后再试。请通过本地服务或已配置 CANVAS_ORIGIN 的 Cloudflare Pages 访问。'
-      : err && err.kind === 'rate'
-        ? 'Canvas 对每个账号每 10 分钟有请求上限，等几分钟再刷新即可。'
-        : '';
-    return `<div class="error-box">
+    const hint = errorHint(err || {});
+    return `<div class="error-box" role="alert">
       <div class="error-icon">${icon('alert')}</div>
-      <p class="error-title">${esc(message)}</p>
+      <p class="error-title">${esc((err && err.message) || '出了点问题')}</p>
       ${hint ? `<p class="error-hint">${esc(hint)}</p>` : ''}
       <button class="btn" data-action="retry" type="button">${icon('refresh')} 重试</button>
     </div>`;
@@ -1141,29 +834,80 @@
 
   function skeleton(kind) {
     if (kind === 'panel') {
-      return `<div class="panel-pad"><div class="sk sk-line" style="width:30%"></div><div class="sk sk-title"></div>
-        <div class="sk sk-line" style="width:55%"></div><div class="sk sk-block"></div></div>`;
+      return `<div class="sk sk-line" style="width:30%"></div><div class="sk sk-title"></div>
+        <div class="sk sk-line" style="width:55%"></div><div class="sk sk-block"></div>`;
     }
-    if (kind === 'list') {
-      return `<div class="sk-list">${'<div class="sk sk-row"></div>'.repeat(4)}</div>`;
-    }
-    return `<div class="page"><div class="sk sk-title" style="width:40%"></div><div class="sk sk-line" style="width:25%"></div>
-      <div class="sk sk-hero"></div>${'<div class="sk sk-row"></div>'.repeat(4)}</div>`;
+    if (kind === 'lines') return `<div class="sk-list" aria-busy="true">${'<div class="sk sk-line"></div>'.repeat(3)}</div>`;
+    return `<div class="sk-list" aria-busy="true">${'<div class="sk sk-row"></div>'.repeat(4)}</div>`;
   }
 
-  function courseTag(courseId, fallback) {
+  /* ---------- 数据的几种状态 ---------- */
+
+  const DENIED = new Set(['forbidden', 'notfound']);
+  const isLoading = (res) => res.data === undefined && (res.loading || !res.error);
+  const isDenied = (res) => res.data === undefined && !!res.error && DENIED.has(res.error.kind);
+
+  /** 有数据就画，没有就画骨架或者错误 */
+  function show(res, render, kind = 'list') {
+    if (res.data !== undefined) return render(res.data);
+    return isLoading(res) ? skeleton(kind) : errorBox(res.error);
+  }
+
+  function warnNote(key, text) {
+    return `<div class="note note-warn" data-key="${key}" role="status">${icon('alert')}<span>${esc(text)} <button class="link-btn" data-action="retry" type="button">重试</button></span></div>`;
+  }
+
+  /** 手上是旧数据、这次又没更新成：说清楚是什么时候的，不假装是最新的 */
+  function staleNote(...results) {
+    const old = results.filter((res) => res.data !== undefined && res.error);
+    if (!old.length) return '';
+    const why = navigator.onLine === false ? '当前离线'
+      : { network: '连不上 Canvas', rate: '请求太频繁，被 Canvas 限流了', server: 'Canvas 服务器出错了' }[old[0].error.kind] || '没能刷新';
+    return warnNote('stale', `${why}，显示的是 ${fmtStamp(Math.min(...old.map((res) => res.at)))} 的数据。`);
+  }
+
+  function footStamp(...results) {
+    const times = results.filter((res) => res.data !== undefined).map((res) => res.at);
+    return times.length ? `<p class="page-foot">数据来自 Canvas · ${esc(fmtStamp(Math.min(...times)))} 更新</p>` : '';
+  }
+
+  function courseTag(courseId) {
     const course = findCourse(courseId);
-    const code = course ? courseCode(course) : (fallback || '');
-    if (!code) return '';
-    return `<span class="ctag" style="--c:${colorById(courseId)}">${esc(code)}</span>`;
+    const code = course ? courseCode(course) : '';
+    return code ? `<span class="ctag" style="--c:${colorOf(courseId)}">${esc(code)}</span>` : '';
+  }
+
+  /** 附件列表：作业的附件、自己交的文件、公告的附件 */
+  function fileList(files) {
+    const rows = (files || []).filter(Boolean).map((f) => {
+      const href = linkHref(f.url);
+      const name = f.display_name || f.filename || '附件';
+      const inner = `<span class="row-ico">${icon('file')}</span>
+        <span class="row-main"><span class="row-title">${esc(name)}</span><span class="row-meta"><span>${esc(formatFileMeta(f))}</span></span></span>`;
+      return href ? `<a class="row" href="${esc(href)}" target="_blank" rel="noopener">${inner}${icon('download', 'row-arrow')}</a>` : `<div class="row">${inner}</div>`;
+    });
+    return rows.length ? `<div class="card list attach-list">${rows.join('')}</div>` : '';
+  }
+
+  // 清理过的正文按内容编号：没变就不重新清理，原位更新时整块跳过，图片和视频不会被打断
+  const richMemo = new Map();
+  let richSeq = 0;
+  function richText(html, courseId, fallback) {
+    const key = `${courseId}|${html || ''}`;
+    if (!richMemo.has(key)) {
+      if (richMemo.size > 12) richMemo.delete(richMemo.keys().next().value);
+      richSeq += 1;
+      richMemo.set(key, { id: richSeq, html: sanitize(html, { origin: API.canvasOrigin(), courseId }) });
+    }
+    const memo = richMemo.get(key);
+    return `<div class="rich-text detail-desc" data-keep="${memo.id}">${memo.html || `<p class="muted">${esc(fallback)}</p>`}</div>`;
   }
 
   /* ============================ 页面：首次设置 ============================ */
 
-  function setupView({ query } = {}) {
-    const local = API.isLocalServer();
+  function setupView({ query }) {
     const params = new URLSearchParams(location.search || '');
-    (query || new URLSearchParams()).forEach((v, k) => params.set(k, v));
+    query.forEach((v, k) => params.set(k, v));
     if (params.get('base') || params.get('proxy')) {
       state.prefill = {
         base: API.normalizeBaseUrl(params.get('base') || ''),
@@ -1178,7 +922,9 @@
     const prefillBase = (state.prefill && state.prefill.base) || config.baseUrl || serverBase || '';
     const prefillProxy = (state.prefill && state.prefill.proxy) || config.proxyUrl || '';
 
-    app.innerHTML = `
+    return {
+      title: '连接 Canvas',
+      html: `
       <div class="setup">
         <section class="setup-intro">
           <div class="setup-brand">${logoSvg()}<span>Canvas Lite</span></div>
@@ -1194,27 +940,28 @@
         <section class="setup-form-wrap">
           <form class="card setup-form" id="setup-form" novalidate>
             <h2>连接你的 Canvas</h2>
-            ${local ? `<div class="note note-ok">${icon('check')}<span>本地代理模式：请求经由本机转发，不受跨域限制。</span></div>` : ''}
+            ${state.setupNotice ? `<div class="note note-warn" role="alert">${icon('alert')}<span>${esc(state.setupNotice)}</span></div>` : ''}
+            ${window.__CANVAS_LITE_LOCAL__ ? `<div class="note note-ok">${icon('check')}<span>本地代理模式：请求经由本机转发，不受跨域限制。</span></div>` : ''}
             <label class="field">
               <span class="field-label">学校 Canvas 地址</span>
-              <input class="input" id="f-base" type="url" inputmode="url" autocomplete="url" spellcheck="false"
+              <input class="input" id="f-base" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
                 placeholder="https://canvas.yourschool.edu" value="${esc(prefillBase)}" required>
             </label>
             <label class="field">
               <span class="field-label">个人访问令牌（API Token）</span>
               <span class="input-wrap">
-                <input class="input" id="f-token" type="password" autocomplete="off" spellcheck="false" placeholder="例如 10716~aBcDeF..." required>
-                <button type="button" class="icon-btn input-eye" data-action="toggle-token" aria-label="显示令牌">${icon('eye')}</button>
+                <input class="input" id="f-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 10716~aBcDeF..." required>
+                <button type="button" class="icon-btn input-eye" data-action="toggle-token" aria-label="显示令牌" aria-pressed="false">${icon('eye')}</button>
               </span>
               <span class="field-hint">令牌保存在此浏览器。读取数据时，部署的代理会把令牌转发给 Canvas。</span>
             </label>
             <details class="advanced">
               <summary>代理地址（可选）</summary>
-              <input class="input" id="f-proxy" type="url" inputmode="url" spellcheck="false"
+              <input class="input" id="f-proxy" type="url" inputmode="url" autocapitalize="off" spellcheck="false" aria-label="代理地址"
                 placeholder="https://canvas-proxy.xxx.workers.dev" value="${esc(prefillProxy)}">
               <p class="field-hint">使用本地服务或本项目的 Cloudflare Pages 部署时留空。</p>
             </details>
-            <div class="form-error" id="setup-error" hidden></div>
+            <div class="form-error" id="setup-error" role="alert" hidden></div>
             <button class="btn btn-primary btn-block" type="submit" id="setup-submit">连接 Canvas</button>
           </form>
 
@@ -1229,231 +976,221 @@
             <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。</p>
           </details>
         </section>
-      </div>`;
+      </div>`,
+    };
+  }
 
-    $('#setup-form').addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const baseInput = $('#f-base');
-      const tokenInput = $('#f-token');
-      const proxyInput = $('#f-proxy');
-      const errorEl = $('#setup-error');
-      const submit = $('#setup-submit');
-      const base = API.normalizeBaseUrl(baseInput.value);
-      const token = tokenInput.value.trim();
-      const proxy = API.normalizeProxyUrl(proxyInput ? proxyInput.value : '');
+  async function submitSetup() {
+    const baseInput = $('#f-base');
+    const tokenInput = $('#f-token');
+    const errorEl = $('#setup-error');
+    const submit = $('#setup-submit');
+    const address = API.normalizeBaseUrl(baseInput.value);
+    const token = tokenInput.value.trim();
 
-      const fail = (message, input) => {
-        errorEl.hidden = false;
-        errorEl.textContent = message;
-        if (input) input.focus();
-      };
-      errorEl.hidden = true;
-      if (!base) return fail('请填写学校 Canvas 地址。', baseInput);
-      try {
-        const parsed = new URL(base);
-        if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname.includes('.')) throw new Error('bad');
-      } catch (e) {
-        return fail('地址看起来不对，应该形如 https://canvas.yourschool.edu。', baseInput);
-      }
-      if (!token) return fail('请粘贴 API 令牌。', tokenInput);
-      if (token.length < 20) return fail('令牌好像太短了，请确认复制完整。', tokenInput);
+    const fail = (message, input) => {
+      errorEl.hidden = false;
+      errorEl.textContent = message;
+      input.focus();
+    };
+    errorEl.hidden = true;
+    if (!address) return fail('请填写学校 Canvas 地址。', baseInput);
+    try {
+      const parsed = new URL(address);
+      if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname.includes('.')) throw new Error('bad');
+    } catch (e) {
+      return fail('地址看起来不对，应该形如 https://canvas.yourschool.edu。', baseInput);
+    }
+    if (!token) return fail('请粘贴 API 令牌。', tokenInput);
+    if (token.length < 20) return fail('令牌好像太短了，请确认复制完整。', tokenInput);
+    if (/[^\x21-\x7e]/.test(token)) return fail('令牌里混进了空格或中文字符，请重新复制一次。', tokenInput);
 
-      submit.disabled = true;
-      submit.innerHTML = '<span class="spinner"></span> 正在验证…';
-      API.setConfig({ baseUrl: base, token, proxyUrl: proxy });
-      try {
-        const profile = await API.testConnection();
-        clearCache();
-        state.profile = profile;
-        state.courses = null;
-        state.prefill = null;
-        state.baseHash = null;
-        toast(`欢迎，${fullName(profile)}`, 'ok');
-        go('#/home', { replace: true, reset: true });
-      } catch (err) {
-        API.setConfig({ token: '' });
-        fail(err.message || '连接失败，请检查地址和令牌。', tokenInput);
-        submit.disabled = false;
-        submit.textContent = '连接 Canvas';
-      }
-    });
-
-    $('#f-token').focus();
+    submit.disabled = true;
+    submit.innerHTML = '<span class="spinner"></span> 正在验证…';
+    API.setConfig({ baseUrl: address, token, proxyUrl: API.normalizeProxyUrl($('#f-proxy').value) });
+    try {
+      const profile = await API.testConnection();
+      const target = state.returnTo || '#/home';
+      store.clear();
+      store.put('profile', profile);
+      Object.assign(state, { prefill: null, setupNotice: '', returnTo: null, feedIds: null });
+      toast(`欢迎，${fullName(profile)}`, 'ok');
+      go(target, { replace: true, reset: true });
+    } catch (err) {
+      API.setConfig({ token: '' });
+      fail(err.message || '连接失败，请检查地址和令牌。', tokenInput);
+      submit.disabled = false;
+      submit.textContent = '连接 Canvas';
+    }
+    return undefined;
   }
 
   /* ============================ 页面：今天 ============================ */
 
-  async function todayView({ seq, force, keepScroll }) {
-    if (!keepScroll) app.innerHTML = skeleton('page');
-
-    const [profileRes, coursesRes, plannerRes, todoRes] = await Promise.all([
-      settle(ensureProfile(force)),
-      settle(loadCourses(force)),
-      settle(loadPlanner(force)),
-      settle(loadTodo(force)),
-    ]);
-    if (stale(seq)) return;
-    const authErr = [profileRes, coursesRes, plannerRes, todoRes].find((r) => !r.ok && isAuthError(r.error));
-    if (authErr) {
-      handleAuthError(authErr.error);
-      return;
-    }
-    if (!coursesRes.ok && !todoRes.ok && !plannerRes.ok) {
-      app.innerHTML = `<div class="page">${pageHeader('今天')}${errorBox(coursesRes.error)}</div>`;
-      return;
-    }
-
-    const courses = state.courses || [];
-    const feedRes = await settle(loadFeed(courses, force));
-    if (stale(seq)) return;
-
-    const profile = profileRes.ok ? profileRes.data : state.profile;
-    // Planner 在部分学校是关闭的：失败不算错误，静静退回 To-do 数据
-    const agenda = buildAgenda(plannerRes.ok ? plannerRes.data : [], todoRes.ok ? todoRes.data : []);
-    const feed = feedRes.ok ? feedRes.data.map((a) => normalizeAnnouncement(a)) : [];
-    const failed = !coursesRes.ok || !todoRes.ok;
-
-    const pending = agenda.filter((i) => !i.done && i.actionable);
-    const overdue = agenda.filter((i) => i.overdue);
-    const today = pending.filter((i) => i.due.date && !i.overdue && dayDiff(i.due.date) === 0);
-    const week = pending.filter((i) => i.due.date && !i.overdue && dayDiff(i.due.date) < 7);
-    const unread = feed.filter(isUnread);
-    const firstName = fullName(profile).split(/\s+/)[0] || '同学';
-    const term = (courses[0] && courses[0].term && courses[0].term.name) || '';
+  function todayView({ use }) {
     const now = new Date();
+    const profile = use(DATA.profile);
+    const courseRes = use(DATA.courses);
+    const planner = use(DATA.planner);
+    const todo = use(DATA.todo);
+    const feedRes = courseRes.data ? use(DATA.feed) : courseRes;
+    const list = courses();
 
-    let summary;
-    if (overdue.length) summary = `有 <b class="t-danger">${overdue.length} 项已逾期</b>，先处理它们。`;
-    else if (today.length) summary = `今天有 <b>${today.length} 项</b>要交，本周共 ${week.length} 项。`;
-    else if (week.length) summary = `今天没有要交的，本周还有 <b>${week.length} 项</b>。`;
-    else summary = '未来一周没有要交的东西，可以松口气。';
+    const waiting = isLoading(planner) || isLoading(todo);
+    const agenda = waiting ? null : agendaNow();
+    // Planner 在部分学校是关闭的：没权限不算出错，安静地只用 To-do。其他原因没拿到就要说，免得以为没作业
+    const partial = !!agenda && ((planner.data === undefined && !isDenied(planner)) || todo.data === undefined);
 
-    app.innerHTML = `
-      <div class="page page-today">
-        ${pageHeader(`${greeting()}，${firstName}`, { sub: `${now.getMonth() + 1} 月 ${now.getDate()} 日 ${WEEK_FMT.format(now)}${term ? ' · ' + esc(term) : ''}` })}
+    const pending = (agenda || []).filter((i) => i.actionable && !i.done && !i.closed);
+    const overdue = pending.filter((i) => i.overdue);
+    const coming = pending.filter((i) => !i.overdue && i.day);
+    const today = coming.filter((i) => dayDiff(i.day, now) === 0);
+    const week = coming.filter((i) => dayDiff(i.day, now) < 7);
+    const unread = feedRes.data ? feedItems().filter(isUnread).length : null;
+
+    let summary = '';
+    if (!agenda) summary = waiting ? '正在看有什么要交的…' : '';
+    else if (overdue.length) summary = `有 <b class="t-danger">${overdue.length} 项已逾期</b>，先处理它们。`;
+    else if (today.length) summary = `今天有 <b>${today.length} 项</b>要交，未来 7 天共 ${week.length} 项。`;
+    else if (week.length) summary = `今天没有要交的，未来 7 天还有 <b>${week.length} 项</b>。`;
+    else if (!partial) summary = '未来 7 天没有要交的东西，可以松口气。';
+
+    const name = profile.data ? fullName(profile.data).split(/\s+/)[0] : '';
+    const term = currentTerm(list);
+    const n = (items) => (agenda ? items.length : null);
+
+    return {
+      title: '今天',
+      html: page(`
+        ${pageHeader(`${greeting(now)}${name ? `，${name}` : ''}`, { sub: `${now.getMonth() + 1} 月 ${now.getDate()} 日 ${fmtWeek(now)}${term ? ' · ' + esc(term) : ''}` })}
         <p class="today-summary">${summary}</p>
-        ${failed ? `<div class="note note-warn">${icon('alert')}<span>${navigator.onLine ? '部分数据没能刷新，显示的是上次缓存的内容。' : '当前离线，显示的是上次缓存的数据。'}</span></div>` : ''}
+        ${staleNote(courseRes, planner, todo, feedRes)}
+        ${partial ? warnNote('partial', '有一部分事项没加载出来，下面可能不全。') : ''}
 
         <div class="today-grid">
           <div class="today-main">
             <div class="stat-row">
-              ${statCard('逾期', overdue.length, 'danger', '#agenda-overdue')}
-              ${statCard('今天截止', today.length, 'warn', `#day-${dayKey(now)}`)}
-              ${statCard('7 天内', week.length, 'accent', '#agenda')}
-              ${statCard('未读公告', unread.length, 'info', '#/feed')}
+              ${statCard('逾期', n(overdue), 'danger', '#agenda-overdue')}
+              ${statCard('今天截止', n(today), 'warn', `#day-${dayKey(now)}`)}
+              ${statCard('7 天内', n(week), 'accent', '#agenda')}
+              ${statCard('未读公告', unread, 'info', '#/feed')}
             </div>
-            ${weekStrip(agenda)}
+            ${weekStrip(agenda || [], now)}
             <section class="section" id="agenda">
               <div class="section-head">
                 <h2>日程</h2>
                 <label class="switch"><input type="checkbox" data-action="toggle-done" ${state.prefs.hideDone ? 'checked' : ''}><span>隐藏已完成</span></label>
               </div>
-              ${agendaHtml(agenda)}
+              ${agenda ? agendaHtml(agenda, now, partial) : waiting ? skeleton('list') : errorBox(todo.error || planner.error)}
             </section>
           </div>
 
           <aside class="today-side">
             <section class="card side-card">
               <div class="section-head"><h2>最新公告</h2><a class="section-link" href="#/feed">全部 ${icon('right')}</a></div>
-              ${feed.length ? `<div class="mini-list">${feed.slice(0, 4).map((a) => miniAnnouncement(a, 'today')).join('')}</div>`
-                : `<p class="empty-inline">${feedRes.ok ? '最近 45 天没有公告' : '公告暂时没加载出来'}</p>`}
+              ${feedRes.data && courseRes.data
+                ? feedItems().length ? `<div class="mini-list">${feedItems().slice(0, 4).map((a) => miniAnnouncement(a, 'today')).join('')}</div>` : `<p class="empty-inline">最近 ${FEED_DAYS} 天没有公告</p>`
+                : isLoading(feedRes) ? skeleton('lines') : '<p class="empty-inline">公告没加载出来</p>'}
             </section>
             <section class="card side-card">
               <div class="section-head"><h2>课程</h2><a class="section-link" href="#/courses">全部 ${icon('right')}</a></div>
-              ${courses.length ? `<div class="mini-list">${courses.map((c) => miniCourse(c, agenda)).join('')}</div>`
-                : '<p class="empty-inline">还没有进行中的课程</p>'}
+              ${courseRes.data
+                ? list.length ? `<div class="mini-list">${list.map((c) => miniCourse(c, pending)).join('')}</div>` : '<p class="empty-inline">还没有进行中的课程</p>'
+                : isLoading(courseRes) ? skeleton('lines') : '<p class="empty-inline">课程没加载出来</p>'}
             </section>
           </aside>
         </div>
-        <p class="page-foot">数据来自 Canvas · ${TIME_FMT.format(new Date())} 更新</p>
-      </div>`;
-
-    prefetchCourses(courses);
+        ${footStamp(courseRes, planner, todo, feedRes)}`, 'page-today'),
+    };
   }
 
+  /** value 为 null 表示还不知道，不能写成 0 */
   function statCard(label, value, tone, target) {
-    const isRoute = target.startsWith('#/');
-    return `<a class="stat stat-${tone} ${value ? '' : 'is-zero'}" href="${target}" ${isRoute ? '' : 'data-action="scroll-to"'}>
-      <b>${value}</b><span>${label}</span>
+    return `<a class="stat stat-${tone} ${value ? '' : 'is-zero'}" href="${target}" ${target.startsWith('#/') ? '' : 'data-action="scroll-to"'}>
+      <b>${value === null ? '–' : value}</b><span>${label}</span>
     </a>`;
   }
 
-  function weekStrip(agenda) {
-    const days = [];
-    for (let i = 0; i < 7; i += 1) {
-      const d = new Date(Date.now() + i * DAY);
-      const items = agenda.filter((x) => x.due.date && !x.overdue && dayDiff(x.due.date) === i);
-      const open = items.filter((x) => !x.done);
-      days.push(`<a class="wd ${i === 0 ? 'is-today' : ''} ${items.length ? 'has-items' : ''}" href="#day-${dayKey(d)}" data-action="scroll-to">
-        <span class="wd-week">${i === 0 ? '今天' : WEEK_FMT.format(d)}</span>
+  function weekStrip(agenda, now) {
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const d = addDays(now, i);
+      const items = agenda.filter((x) => x.day && !x.overdue && !x.closed && dayDiff(x.day, now) === i);
+      const open = items.filter((x) => !x.done && x.actionable).length;
+      return `<a class="wd ${i === 0 ? 'is-today' : ''} ${items.length ? 'has-items' : ''}" href="#day-${dayKey(d)}" data-action="scroll-to">
+        <span class="wd-week">${i === 0 ? '今天' : fmtWeek(d)}</span>
         <span class="wd-date">${d.getDate()}</span>
-        <span class="wd-dots">${items.slice(0, 4).map((x) => `<i style="--c:${colorById(x.courseId)}" class="${x.done ? 'done' : ''}"></i>`).join('')}</span>
-        <span class="sr-only">${open.length} 项待完成</span>
-      </a>`);
-    }
+        <span class="wd-dots">${items.slice(0, 4).map((x) => `<i style="--c:${colorOf(x.courseId)}" class="${x.done ? 'done' : ''}"></i>`).join('')}</span>
+        <span class="sr-only">${open} 项待完成</span>
+      </a>`;
+    });
     return `<nav class="week-strip" aria-label="未来 7 天">${days.join('')}</nav>`;
   }
 
-  function agendaHtml(agenda) {
-    const hideDone = state.prefs.hideDone;
+  function agendaHtml(agenda, now, partial) {
+    const { hideDone } = state.prefs;
     const visible = agenda.filter((i) => !(hideDone && i.done));
     if (!visible.length) {
+      if (partial) return emptyState('alert', '没能拿到全部事项', '先别当成没有作业，稍后再刷新看看');
       return emptyState('check', hideDone && agenda.length ? '没有未完成的事项' : '接下来没有要交的东西', '新的作业发布后会出现在这里');
     }
+
     const groups = [];
     const overdue = visible.filter((i) => i.overdue);
     if (overdue.length) groups.push({ id: 'agenda-overdue', main: '已逾期', sub: `${overdue.length} 项`, tone: 'danger', items: overdue });
 
+    const open = visible.filter((i) => !i.overdue && !i.closed);
     const byDay = new Map();
-    const later = [];
-    const undated = [];
-    visible.filter((i) => !i.overdue).forEach((item) => {
-      if (!item.due.date) {
-        undated.push(item);
-        return;
-      }
-      const gap = dayDiff(item.due.date);
-      if (gap < 0) return;
-      if (gap > 6) {
-        later.push(item);
-        return;
-      }
-      const key = dayKey(item.due.date);
-      if (!byDay.has(key)) byDay.set(key, { date: item.due.date, items: [] });
-      byDay.get(key).items.push(item);
+    open.filter((i) => i.day && dayDiff(i.day, now) <= 6).forEach((item) => {
+      const key = dayKey(item.day);
+      if (!byDay.has(key)) byDay.set(key, []);
+      byDay.get(key).push(item);
     });
-    byDay.forEach((value, key) => {
-      const title = dayTitle(value.date);
-      groups.push({ id: `day-${key}`, main: title.main, sub: title.sub, tone: dayDiff(value.date) === 0 ? 'accent' : '', items: value.items });
+    Array.from(byDay).sort(([a], [b]) => (a < b ? -1 : 1)).forEach(([key, items]) => {
+      const title = dayTitle(items[0].day, now);
+      groups.push({ id: `day-${key}`, main: title.main, sub: title.sub, tone: dayDiff(items[0].day, now) === 0 ? 'accent' : '', items });
     });
-    if (later.length) groups.push({ id: 'agenda-later', main: '之后', sub: '7 天以后', tone: '', items: later });
-    if (undated.length) groups.push({ id: 'agenda-undated', main: '无截止时间', sub: '', tone: '', items: undated });
+    const later = open.filter((i) => i.day && dayDiff(i.day, now) > 6);
+    if (later.length) groups.push({ id: 'agenda-later', main: '之后', sub: '7 天以后', items: later });
+    const undated = open.filter((i) => !i.day);
+    if (undated.length) groups.push({ id: 'agenda-undated', main: '无截止时间', sub: '', items: undated });
+    // 用外部工具交的作业，交没交 Canvas 不一定知道：不算逾期，但也别悄悄藏起来
+    const closed = visible.filter((i) => i.closed).reverse();
+    if (closed.length) groups.push({ id: 'agenda-closed', main: '已截止', sub: 'Canvas 没有标成缺交，拿不准就点开看看', items: closed });
 
     return `<div class="agenda">${groups.map((g) => `
       <div class="agenda-group" id="${g.id}">
         <div class="ag-head ${g.tone ? 'tone-' + g.tone : ''}"><b>${esc(g.main)}</b><span>${esc(g.sub)}</span></div>
-        <div class="card list">${g.items.map(agendaRow).join('')}</div>
+        <div class="card list">${g.items.map((item) => agendaRow(item, now)).join('')}</div>
       </div>`).join('')}</div>`;
   }
 
-  function agendaRow(item) {
-    const color = colorById(item.courseId);
+  const TYPE_ICON = { 作业: 'pen', 测验: 'quiz', 讨论: 'chat', 日程: 'event', 公告: 'megaphone', 页面: 'page', 备忘: 'pen', 互评: 'chat', 事项: 'pen' };
+
+  function agendaRow(item, now) {
     let time;
-    if (item.overdue) time = `<span class="t-danger">${esc(item.due.label.replace(/ 已截止$/, '').replace(/^已截止 /, ''))}</span>`;
-    else if (!item.due.date) time = '—';
-    else if (dayDiff(item.due.date) > 6) time = esc(DATE_FMT.format(item.due.date));
+    if (item.overdue || item.closed) time = esc(item.due.label.replace(/ ?已截止 ?/, ''));
+    else if (!item.day) time = '—';
+    else if (dayDiff(item.day, now) > 6) time = esc(fmtDate(item.day, now));
     else time = esc(item.due.short);
-    const status = item.state
-      ? (item.done ? chip(item.state.tone, item.state.label) : item.overdue ? chip('danger', '逾期') : item.due.soon ? chip('danger', '24 小时内') : '')
-      : chip('muted', item.typeLabel);
-    const attrs = item.href ? `href="${esc(item.href)}?from=today"` : item.external ? `href="${esc(item.external)}" target="_blank" rel="noopener"` : '';
+
+    let status = '';
+    if (item.ongoing) status = chip('info', '进行中');
+    else if (!item.state) status = chip('muted', item.typeLabel);
+    else if (item.done || item.state.redo) status = chip(item.state.tone, item.state.label);
+    else if (item.overdue) status = chip('danger', '逾期');
+    else if (item.closed) status = chip('muted', '已截止');
+    else if (item.due.soon) status = chip('danger', '24 小时内');
+
+    const outside = item.external ? canvasHref(item.external) : '';
+    const inside = item.href || routeFor(internalTarget(outside, API.canvasOrigin()));
+    const attrs = inside ? `href="${esc(inside)}${inside.includes('?') ? '' : '?from=today'}"` : outside ? `href="${esc(outside)}" target="_blank" rel="noopener"` : '';
     const tag = attrs ? 'a' : 'div';
-    return `<${tag} class="row agenda-row ${item.done ? 'is-done' : ''}" ${attrs} style="--c:${color}">
-      <span class="ar-time">${time}</span>
+    return `<${tag} class="row agenda-row ${item.done ? 'is-done' : ''}" ${attrs} style="--c:${colorOf(item.courseId)}">
+      <span class="ar-time ${item.overdue ? 't-danger' : ''}">${time}</span>
       <span class="ar-bar"></span>
       <span class="row-main">
         <span class="row-title">${item.done ? `<span class="done-tick">${icon('tick')}</span>` : ''}${esc(item.title)}</span>
-        <span class="row-meta">${courseTag(item.courseId)}<span>${icon(TYPE_ICON[item.typeLabel] || 'pen', 'meta-ico')}${esc(item.typeLabel)}</span>${item.points ? `<span>${esc(pointsText(item.points))}</span>` : ''}</span>
+        <span class="row-meta">${courseTag(item.courseId)}<span>${icon(TYPE_ICON[item.typeLabel] || 'pen', 'meta-ico')}${esc(item.typeLabel)}</span>${item.points ? `<span>${esc(pointsText(item.points))}</span>` : ''}${item.location ? `<span>${esc(item.location)}</span>` : ''}</span>
       </span>
       ${status}
     </${tag}>`;
@@ -1463,17 +1200,17 @@
     return `<a class="mini-row" href="#/course/${esc(a.courseId)}/ann/${esc(a.id)}?from=${from}">
       <span class="mini-dot ${isUnread(a) ? 'unread' : ''}"></span>
       <span class="row-main">
-        <span class="row-title">${esc(a.title)}</span>
+        <span class="row-title">${isUnread(a) ? '<span class="sr-only">未读：</span>' : ''}${esc(a.title)}</span>
         <span class="row-meta">${courseTag(a.courseId)}<span>${esc(fmtRelative(a.postedAt))}</span></span>
       </span>
     </a>`;
   }
 
-  function miniCourse(course, agenda) {
+  function miniCourse(course, pending) {
     const grade = courseGrade(course);
-    const open = (agenda || []).filter((i) => String(i.courseId) === String(course.id) && !i.done && i.actionable).length;
+    const open = pending.filter((i) => String(i.courseId) === String(course.id)).length;
     return `<a class="mini-row" href="#/course/${esc(course.id)}">
-      <span class="dot" style="--c:${courseColor(course)}"></span>
+      <span class="dot" style="--c:${colorOf(course.id)}"></span>
       <span class="row-main">
         <span class="row-title">${esc(splitCourseTitle(course).name)}</span>
         <span class="row-meta"><span>${esc(courseCode(course))}</span>${open ? `<span>${open} 项待完成</span>` : ''}</span>
@@ -1484,198 +1221,106 @@
 
   /* ============================ 页面：课程列表 ============================ */
 
-  async function coursesView({ seq, force, keepScroll }) {
-    if (!keepScroll) app.innerHTML = skeleton('page');
-    const res = await settle(loadCourses(force));
-    if (stale(seq)) return;
-    if (!res.ok) {
-      if (handleAuthError(res.error)) return;
-      app.innerHTML = `<div class="page">${pageHeader('课程')}${errorBox(res.error)}</div>`;
-      return;
-    }
-    const courses = state.courses || [];
-    const agenda = agendaFromCache() || [];
-    const term = (courses[0] && courses[0].term && courses[0].term.name) || '';
+  function coursesView({ use, peek }) {
+    const res = use(DATA.courses);
+    const all = courses();
+    // 卡片上的「下一项」用已经加载过的数据算，变了会跟着重画
+    peek(DATA.planner);
+    peek(DATA.todo);
+    const term = currentTerm(all);
+    const word = state.courseFilter.trim().toLowerCase();
+    const shown = word ? all.filter((c) => `${c.name} ${c.course_code || ''}`.toLowerCase().includes(word)) : all;
+    const hidden = (res.data || []).filter((c) => c && c.access_restricted_by_date).length;
 
-    app.innerHTML = `
-      <div class="page">
-        ${pageHeader('课程', { sub: `${courses.length} 门进行中${term ? ' · ' + esc(term) : ''}` })}
-        ${courses.length ? `
-          <label class="search-box">${icon('search')}<input id="course-search" type="search" placeholder="筛选课程" autocomplete="off" spellcheck="false"></label>
-          <div class="course-grid" id="course-list">${courses.map((c) => courseTile(c, agenda)).join('')}</div>
-          ${courses.truncated ? '<p class="empty-inline">课程较多，只显示了前一部分</p>' : ''}`
-          : emptyState('book', '还没有进行中的课程', '如果刚开学，可能课程还没发布')}
-      </div>`;
-
-    const search = $('#course-search');
-    if (search) {
-      search.addEventListener('input', () => {
-        const value = search.value.trim().toLowerCase();
-        const filtered = courses.filter((c) => `${c.name} ${c.course_code || ''}`.toLowerCase().includes(value));
-        $('#course-list').innerHTML = filtered.length ? filtered.map((c) => courseTile(c, agenda)).join('') : '<p class="empty-inline">没有匹配的课程</p>';
-      });
-    }
-    prefetchCourses(courses);
+    return {
+      title: '课程',
+      html: page(`
+        ${pageHeader('课程', { sub: res.data ? `${all.length} 门进行中${term ? ' · ' + esc(term) : ''}` : '' })}
+        ${staleNote(res)}
+        ${show(res, () => (all.length ? `
+          <label class="search-box">${icon('search')}<input id="course-search" type="search" placeholder="筛选课程" value="${esc(state.courseFilter)}" autocomplete="off" spellcheck="false" aria-label="筛选课程"></label>
+          <div class="course-grid" id="course-list">${shown.length ? shown.map((c) => courseTile(c, peek(DATA.assignments(c.id)))).join('') : '<p class="empty-inline">没有匹配的课程</p>'}</div>
+          ${res.data.truncated ? '<p class="empty-inline">课程较多，只显示了前一部分</p>' : ''}`
+          : emptyState('book', '还没有进行中的课程', '如果刚开学，可能课程还没发布')))}
+        ${hidden ? `<p class="page-foot">另有 ${hidden} 门课还没开放或已经结束，Canvas 不让看内容，这里就没有列出来。</p>` : ''}`),
+    };
   }
 
-  function nextForCourse(course, agenda) {
-    const now = new Date();
-    const map = new Map();
-    (peek(`assignments:${course.id}`) || []).forEach((a) => {
-      if (a.due_at && new Date(a.due_at) > now && !submissionState(a.submission).done) map.set(String(a.id), { title: a.name, dueAt: a.due_at });
-    });
-    (agenda || []).forEach((i) => {
-      if (String(i.courseId) !== String(course.id) || i.done || !i.actionable || i.overdue || !i.dueAt) return;
-      const key = String(i.assignmentId || i.title);
-      if (!map.has(key)) map.set(key, { title: i.title, dueAt: i.dueAt });
-    });
-    const list = Array.from(map.values()).sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
-    return { next: list[0] || null, count: list.length };
-  }
-
-  function courseTile(course, agenda) {
-    const color = courseColor(course);
+  function courseTile(course, assignments) {
     const title = splitCourseTitle(course);
     const grade = courseGrade(course);
-    const teacher = (course.teachers || [])[0];
-    const { next, count } = nextForCourse(course, agenda);
-    const due = next ? dueMeta(next.dueAt) : null;
-    return `<a class="course-tile" href="#/course/${esc(course.id)}" style="--c:${color}">
+    const agenda = agendaNow();
+    const known = !!assignments || !!agenda;
+    const work = upcomingWork(course.id, assignments, agenda);
+    const due = work.length ? dueMeta(work[0].dueAt) : null;
+    const next = due
+      ? `${icon('clock')}<span class="ct-next-title">${esc(work[0].title)}</span><span class="due due-${due.tone}">${esc(due.label)}</span>${work.length > 1 ? `<span class="ct-more">+${work.length - 1}</span>` : ''}`
+      : known ? `${icon('check')}<span class="muted">近期没有要交的</span>` : `${icon('clock')}<span class="muted">正在加载作业…</span>`;
+    return `<a class="course-tile" href="#/course/${esc(course.id)}" style="--c:${colorOf(course.id)}">
       <span class="ct-top">
         <span class="ct-code">${esc(courseCode(course) || '课程')}</span>
         ${course.is_favorite ? '<span class="ct-star" title="已收藏">★</span>' : ''}
         <span class="ct-grade">${grade.score != null ? `${esc(formatScore(grade.score))}<small>%${grade.grade ? ' · ' + esc(grade.grade) : ''}</small>` : '<small>暂无成绩</small>'}</span>
       </span>
       <span class="ct-name">${esc(title.name)}</span>
-      <span class="ct-meta">${esc([teacher && teacher.display_name, course.term && course.term.name].filter(Boolean).join(' · '))}</span>
-      <span class="ct-next">${next
-        ? `${icon('clock')}<span class="ct-next-title">${esc(next.title)}</span><span class="due due-${due.tone}">${esc(due.label)}</span>${count > 1 ? `<span class="ct-more">+${count - 1}</span>` : ''}`
-        : `${icon('check')}<span class="muted">近期没有要交的</span>`}</span>
+      <span class="ct-meta">${esc((course.term && course.term.name) || '')}</span>
+      <span class="ct-next">${next}</span>
     </a>`;
   }
 
   /* ============================ 页面：课程详情 ============================ */
 
-  async function courseView({ params, query, seq, force, keepScroll }) {
-    const courseId = params[0];
-    const tab = courseTab(query);
-    if (!keepScroll) app.innerHTML = skeleton('page');
-
-    if (!findCourse(courseId) || force) {
-      const res = await settle(loadCourses(force));
-      if (stale(seq)) return;
-      if (!res.ok && !findCourse(courseId)) {
-        if (handleAuthError(res.error)) return;
-        app.innerHTML = `<div class="page">${errorBox(res.error)}</div>`;
-        return;
-      }
-    }
-    const course = findCourse(courseId);
+  function courseView({ params, query, use, peek }) {
+    const res = use(DATA.courses);
+    const course = findCourse(params[0]);
     if (!course) {
-      app.innerHTML = `<div class="page">${emptyState('book', '找不到这门课', '可能已经结课，或者你不在这门课里', '<a class="btn" href="#/courses">返回课程</a>')}</div>`;
-      return;
+      const back = '<a class="btn" href="#/courses">返回课程</a>';
+      if (isLoading(res) || res.refreshing) return { title: '课程', html: page(skeleton('list')) };
+      if (res.data === undefined) return { title: '课程', html: page(errorBox(res.error)) };
+      return { title: '找不到这门课', html: page(emptyState('book', '找不到这门课', '可能已经结课，或者你不在这门课里', back)) };
     }
-    updateChrome();
 
-    const color = courseColor(course);
+    const tab = courseTab(query);
+    const ed = edDiscussionTab(use(DATA.tabs(course.id)).data);
+    const color = colorOf(course.id);
     const title = splitCourseTitle(course);
     const grade = courseGrade(course);
-    const teacher = (course.teachers || [])[0];
+    const body = { overview: overviewBody, assignments: assignmentsBody, announcements: announcementsBody, modules: modulesBody, grades: gradesBody }[tab];
 
-    const existingCourseBody = keepScroll ? $(`#course-body[data-course-id="${course.id}"]`) : null;
-    if (!existingCourseBody) {
-      app.innerHTML = `
-        <div class="page course-page" style="--c:${color}">
-          <header class="course-head">
-            <div class="ch-bar">
-              <button class="icon-btn" data-action="back" data-fallback="#/courses" type="button" aria-label="返回" title="返回">${icon('left')}</button>
-              <button class="ch-switch" data-action="switch-course" type="button" aria-haspopup="dialog">
-                <span class="dot" style="--c:${color}"></span><span>${esc(courseCode(course) || '课程')}</span>${icon('down')}
-              </button>
-              <span class="ph-actions">
-                <button class="icon-btn" data-action="refresh" type="button" aria-label="刷新" title="刷新">${icon('refresh')}</button>
-                <a class="icon-btn" href="${esc(canvasHref(`/courses/${course.id}`))}" target="_blank" rel="noopener" aria-label="在 Canvas 中打开" title="在 Canvas 中打开">${icon('external')}</a>
-              </span>
+    return {
+      title: `${courseCode(course)} ${COURSE_TABS.find(([key]) => key === tab)[1]}`,
+      html: `
+      <div class="page course-page" style="--c:${color}">
+        <header class="course-head">
+          <div class="ch-bar">
+            <button class="icon-btn" data-action="back" data-fallback="#/courses" type="button" aria-label="返回" title="返回">${icon('left')}</button>
+            <button class="ch-switch" data-action="switch-course" type="button" aria-haspopup="dialog">
+              <span class="dot" style="--c:${color}"></span><span>${esc(courseCode(course) || '课程')}</span>${icon('down')}
+            </button>
+            <span class="ph-actions">
+              <button class="icon-btn" data-action="refresh" type="button" aria-label="刷新" title="刷新">${icon('refresh')}</button>
+              <a class="icon-btn" href="${esc(canvasHref(`/courses/${course.id}`))}" target="_blank" rel="noopener" aria-label="在 Canvas 中打开" title="在 Canvas 中打开">${icon('external')}</a>
+            </span>
+          </div>
+          <div class="ch-main">
+            <div class="ch-text">
+              <p class="ch-code">${esc(title.code || course.course_code || '')}</p>
+              <h1>${esc(title.name)}</h1>
+              <p class="ch-meta">${esc((course.term && course.term.name) || '')}</p>
             </div>
-            <div class="ch-main">
-              <div class="ch-text">
-                <p class="ch-code">${esc(title.code || course.course_code || '')}</p>
-                <h1>${esc(title.name)}</h1>
-                <p class="ch-meta">${esc([teacher && teacher.display_name, course.term && course.term.name].filter(Boolean).join(' · '))}</p>
-              </div>
-              ${grade.score != null ? `<a class="ch-grade" href="#/course/${course.id}?tab=grades" data-replace-route>
-                <b>${esc(formatScore(grade.score))}<small>%</small></b><span>当前成绩${grade.grade ? ' · ' + esc(grade.grade) : ''}</span></a>` : ''}
-            </div>
-            <nav class="tabs" role="tablist" aria-label="课程栏目">
-              ${COURSE_TABS.map(([key, label]) => `<a role="tab" aria-selected="${tab === key}" data-replace-route class="${tab === key ? 'on' : ''}"
-                href="#/course/${course.id}${key === 'overview' ? '' : '?tab=' + key}">${label}</a>${key === 'modules' ? edSlotHtml(course) : ''}`).join('')}
-            </nav>
-          </header>
-          <div id="course-body" class="course-body" data-course-id="${esc(course.id)}">${skeleton('list')}</div>
-        </div>`;
-
-      fillEdSlot(course, seq, force);
-    }
-    const body = $('#course-body');
-    const load = (key, ttl, loader) => settle(cached(key, ttl, loader, force));
-    let html;
-    if (tab === 'overview') {
-      const [aRes, nRes] = await Promise.all([
-        load(`assignments:${course.id}`, 60000, () => API.assignments(course.id)),
-        load(`announcements:${course.id}`, 120000, () => API.announcements(course.id)),
-      ]);
-      if (stale(seq)) return;
-      if (!aRes.ok && isAuthError(aRes.error)) return void handleAuthError(aRes.error);
-      html = overviewHtml(course, aRes, nRes);
-    } else if (tab === 'assignments') {
-      const res = await load(`assignments:${course.id}`, 60000, () => API.assignments(course.id));
-      if (stale(seq)) return;
-      html = res.ok ? assignmentsHtml(res.data, course, query.get('filter')) : errorBox(res.error);
-      if (!res.ok && handleAuthError(res.error)) return;
-    } else if (tab === 'announcements') {
-      const res = await load(`announcements:${course.id}`, 120000, () => API.announcements(course.id));
-      if (stale(seq)) return;
-      html = res.ok ? courseAnnouncementsHtml(res.data, course) : errorBox(res.error);
-      if (!res.ok && handleAuthError(res.error)) return;
-    } else if (tab === 'modules') {
-      const res = await load(`modules:${course.id}`, 120000, () => API.modules(course.id));
-      if (stale(seq)) return;
-      html = res.ok ? modulesHtml(res.data, course, query.get('module')) : errorBox(res.error);
-      if (!res.ok && handleAuthError(res.error)) return;
-    } else {
-      // 优先用作业分组算占比；拿不到分组（学校关了接口等）就退回只列已评分作业
-      const res = await load(`groups:${course.id}`, 60000, () => API.assignmentGroups(course.id));
-      if (stale(seq)) return;
-      if (!res.ok && handleAuthError(res.error)) return;
-      if (res.ok && window.CanvasGrades) {
-        html = gradeBreakdownHtml(res.data, course);
-      } else {
-        const fallback = await load(`assignments:${course.id}`, 60000, () => API.assignments(course.id));
-        if (stale(seq)) return;
-        if (!fallback.ok && handleAuthError(fallback.error)) return;
-        html = fallback.ok ? courseGradesHtml(fallback.data, course) : errorBox(fallback.error);
-      }
-    }
-    body.innerHTML = html;
-
-    if (tab === 'modules' && query.get('module')) {
-      const el = document.getElementById(`module-${query.get('module')}`);
-      if (el) {
-        el.classList.add('module-focus');
-        setTimeout(() => el.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60);
-      }
-    }
-    // 顺手把这门课的其他栏目预取好，切标签时秒开
-    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 600));
-    idle(() => {
-      prefetchKey(`modules:${course.id}`, () => API.modules(course.id));
-      prefetchKey(`announcements:${course.id}`, () => API.announcements(course.id));
-      prefetchKey(`assignments:${course.id}`, () => API.assignments(course.id));
-    });
+            ${grade.score != null ? `<a class="ch-grade" href="${tabHref(course.id, 'grades')}" data-replace-route>
+              <b>${esc(formatScore(grade.score))}<small>%</small></b><span>当前成绩${grade.grade ? ' · ' + esc(grade.grade) : ''}</span></a>` : ''}
+          </div>
+          <nav class="tabs" aria-label="课程栏目">
+            ${COURSE_TABS.map(([key, label]) => `<a data-replace-route class="${tab === key ? 'on' : ''}" ${tab === key ? 'aria-current="page"' : ''} href="${tabHref(course.id, key)}">${label}</a>${key === 'modules' && ed ? edLinkHtml(ed) : ''}`).join('')}
+          </nav>
+        </header>
+        <div id="course-body" class="course-body" data-course-id="${esc(course.id)}">${body(course, { query, use, peek, ed })}</div>
+      </div>`,
+    };
   }
 
   // Ed Discussion 是挂在课程导航里的外部工具（LTI），只能经 Canvas 启动：找到就在「模块」旁放一个外链
-  const ED_TAB_TTL = 6 * 3600 * 1000;
   function edDiscussionTab(tabs) {
     return (tabs || []).find((t) => t && !t.hidden && t.html_url
       && (t.type === 'external' || /\/external_tools\//.test(t.html_url))
@@ -1691,175 +1336,175 @@
     return `<a class="quick" data-ed-quick href="${esc(canvasHref(tab.html_url))}" target="_blank" rel="noopener">${icon('chat')}<span><b>Ed Discussion</b><small>课程讨论区，在 Canvas 中打开</small></span>${icon('external', 'row-arrow')}</a>`;
   }
 
-  // 栏目条和概览「课程资料」各留一个位置：导航数据已缓存就直接画，否则先占位，拿到后再填
-  function edSlotHtml(course) {
-    const ed = edDiscussionTab(peek(`tabs:${course.id}`));
-    return ed ? edLinkHtml(ed) : '<span id="ed-slot" hidden></span>';
-  }
+  /* ---------- 概览 ---------- */
 
-  function edQuickSlotHtml(course) {
-    const ed = edDiscussionTab(peek(`tabs:${course.id}`));
-    return ed ? edQuickHtml(ed) : '<span id="ed-quick-slot" hidden></span>';
-  }
+  /** 还要做的：没完成，也没有「过了截止时间、Canvas 又没说缺交」 */
+  const isOpen = (st) => !st.done && !st.closed;
 
-  async function fillEdSlot(course, seq, force) {
-    const res = await settle(cached(`tabs:${course.id}`, ED_TAB_TTL, () => API.tabs(course.id), force));
-    if (stale(seq) || !res.ok) return;
-    const ed = edDiscussionTab(res.data);
-    if (!ed) return;
-    const slot = $('#ed-slot');
-    if (slot) slot.outerHTML = edLinkHtml(ed);
-    const quick = $('#ed-quick-slot');
-    if (quick) quick.outerHTML = edQuickHtml(ed);
-  }
-
-  function overviewHtml(course, aRes, nRes) {
-    const assignments = aRes.ok ? aRes.data || [] : [];
-    const now = new Date();
-    const upcoming = assignments.filter((a) => a.due_at && new Date(a.due_at) > now && !submissionState(a.submission).done)
-      .sort((a, b) => new Date(a.due_at) - new Date(b.due_at));
-    const missing = assignments.filter((a) => {
-      const st = submissionState(a.submission);
-      return !st.done && (a.submission && a.submission.missing || (a.due_at && new Date(a.due_at) < now && a.submission_types && !a.submission_types.includes('none')));
-    });
-    const graded = assignments.filter((a) => a.submission && a.submission.score != null);
-    const anns = nRes.ok ? (nRes.data || []).map((a) => normalizeAnnouncement(a, course.id)) : [];
+  function overviewBody(course, { use, ed }) {
+    const aRes = use(DATA.assignments(course.id));
+    const nRes = use(DATA.announcements(course.id));
+    const rows = (aRes.data || []).map((a) => ({ a, st: assignmentStatus(a), due: parseDate(a.due_at) }));
+    const overdue = rows.filter((x) => x.st.overdue);
+    const todo = rows.filter((x) => isOpen(x.st) && !x.st.overdue);
+    const next = todo.filter((x) => x.due).sort((x, y) => x.due - y.due).slice(0, 4);
+    const graded = rows.filter(({ a }) => a.submission && a.submission.score != null);
+    const anns = newestFirst((nRes.data || []).map((a) => normalizeAnnouncement(a, course.id))).slice(0, 3);
     const grade = courseGrade(course);
+    const n = (items) => (aRes.data ? items.length : null);
 
     return `
+      ${staleNote(aRes, nRes)}
       <div class="overview-grid">
         <div class="ov-stats">
-          <a class="stat stat-accent" href="#/course/${course.id}?tab=assignments&filter=todo" data-replace-route><b>${upcoming.length}</b><span>待完成</span></a>
-          <a class="stat stat-danger ${missing.length ? '' : 'is-zero'}" href="#/course/${course.id}?tab=assignments&filter=todo" data-replace-route><b>${missing.length}</b><span>逾期 / 缺交</span></a>
-          <a class="stat stat-ok" href="#/course/${course.id}?tab=grades" data-replace-route><b>${grade.score != null ? esc(formatScore(grade.score)) : '—'}</b><span>当前成绩</span></a>
-          <a class="stat stat-info" href="#/course/${course.id}?tab=grades" data-replace-route><b>${graded.length}</b><span>已出分</span></a>
+          ${linkStat('待完成', n(todo), 'accent', `${tabHref(course.id, 'assignments')}&filter=todo`)}
+          ${linkStat('逾期 / 缺交', n(overdue), 'danger', `${tabHref(course.id, 'assignments')}&filter=todo`)}
+          ${linkStat('当前成绩', grade.score != null ? esc(formatScore(grade.score)) : null, 'ok', tabHref(course.id, 'grades'))}
+          ${linkStat('已出分', n(graded), 'info', tabHref(course.id, 'grades'))}
         </div>
 
         <section class="section">
-          <div class="section-head"><h2>接下来</h2><a class="section-link" href="#/course/${course.id}?tab=assignments" data-replace-route>全部作业 ${icon('right')}</a></div>
-          ${!aRes.ok ? errorBox(aRes.error) : upcoming.length
-            ? `<div class="card list">${upcoming.slice(0, 4).map((a) => assignmentRow(a, course, 'overview')).join('')}</div>`
-            : emptyState('check', '这门课近期没有要交的', '')}
+          <div class="section-head"><h2>接下来</h2><a class="section-link" href="${tabHref(course.id, 'assignments')}" data-replace-route>全部作业 ${icon('right')}</a></div>
+          ${show(aRes, () => (next.length
+            ? `<div class="card list">${next.map((x) => assignmentRow(x.a, course, 'overview')).join('')}</div>`
+            : emptyState('check', '这门课近期没有要交的')))}
         </section>
 
         <section class="section">
-          <div class="section-head"><h2>最新公告</h2><a class="section-link" href="#/course/${course.id}?tab=announcements" data-replace-route>全部 ${icon('right')}</a></div>
-          ${anns.length ? `<div class="card list">${anns.slice(0, 3).map((a) => announcementRow(a, 'overview', false)).join('')}</div>`
-            : `<p class="empty-inline">${nRes.ok ? '还没有公告' : '公告暂时没加载出来'}</p>`}
+          <div class="section-head"><h2>最新公告</h2><a class="section-link" href="${tabHref(course.id, 'announcements')}" data-replace-route>全部 ${icon('right')}</a></div>
+          ${show(nRes, () => (anns.length ? `<div class="card list">${anns.map((a) => announcementRow(a, 'overview', false)).join('')}</div>` : '<p class="empty-inline">还没有公告</p>'), 'lines')}
         </section>
 
         <section class="section">
           <div class="section-head"><h2>课程资料</h2></div>
           <div class="quick-links">
-            <a class="quick" href="#/course/${course.id}/front?from=overview">${icon('home')}<span><b>课程主页</b><small>老师写的课程说明</small></span>${icon('right', 'row-arrow')}</a>
-            <a class="quick" href="#/course/${course.id}?tab=modules" data-replace-route>${icon('layers')}<span><b>模块</b><small>讲义、页面、文件</small></span>${icon('right', 'row-arrow')}</a>
-            ${edQuickSlotHtml(course)}
+            <a class="quick" href="#/course/${esc(course.id)}/front?from=overview">${icon('home')}<span><b>课程主页</b><small>老师写的课程说明</small></span>${icon('right', 'row-arrow')}</a>
+            <a class="quick" href="${tabHref(course.id, 'modules')}" data-replace-route>${icon('layers')}<span><b>模块</b><small>讲义、页面、文件</small></span>${icon('right', 'row-arrow')}</a>
+            ${ed ? edQuickHtml(ed) : ''}
           </div>
         </section>
       </div>`;
   }
 
-  function assignmentsHtml(assignments, course, filter) {
-    const all = (assignments || []).slice().sort((a, b) => {
-      const da = a.due_at ? new Date(a.due_at).getTime() : Infinity;
-      const db = b.due_at ? new Date(b.due_at).getTime() : Infinity;
-      return da - db;
-    });
-    if (!all.length) return emptyState('check', '这门课还没有作业', '老师发布后会出现在这里');
-    const mode = ['todo', 'done'].includes(filter) ? filter : 'all';
-    const list = all.filter((a) => {
-      const done = submissionState(a.submission).done;
-      return mode === 'all' || (mode === 'todo' ? !done : done);
-    });
-    const counts = {
-      all: all.length,
-      todo: all.filter((a) => !submissionState(a.submission).done).length,
-      done: all.filter((a) => submissionState(a.submission).done).length,
-    };
+  function linkStat(label, value, tone, href) {
+    return `<a class="stat stat-${tone} ${value ? '' : 'is-zero'}" href="${href}" data-replace-route><b>${value === null ? '–' : value}</b><span>${label}</span></a>`;
+  }
 
+  /* ---------- 作业 ---------- */
+
+  function assignmentsBody(course, { query, use }) {
+    const res = use(DATA.assignments(course.id));
+    return staleNote(res) + show(res, (assignments) => assignmentsHtml(assignments, course, query.get('filter')));
+  }
+
+  function assignmentsHtml(assignments, course, filter) {
+    if (!assignments.length) return emptyState('check', '这门课还没有作业', '老师发布后会出现在这里');
     const now = Date.now();
-    const groups = [
-      { label: '已截止', items: [] },
-      { label: '未来 7 天', items: [] },
-      { label: '更晚', items: [] },
-      { label: '无截止时间', items: [] },
+    const rows = assignments.map((a) => ({ a, st: assignmentStatus(a), due: parseDate(a.due_at) }))
+      .sort((x, y) => (x.due ? x.due.getTime() : Infinity) - (y.due ? y.due.getTime() : Infinity) || 0);
+    const MODES = [
+      ['all', '全部', rows],
+      ['todo', '待完成', rows.filter((x) => isOpen(x.st))],
+      ['done', '已完成', rows.filter((x) => x.st.done)],
     ];
-    list.forEach((a) => {
-      if (!a.due_at) groups[3].items.push(a);
-      else {
-        const diff = new Date(a.due_at).getTime() - now;
-        if (diff < 0) groups[0].items.push(a);
-        else if (diff < 7 * DAY) groups[1].items.push(a);
-        else groups[2].items.push(a);
-      }
-    });
-    // 已截止的倒序：最近截止的在上面
-    groups[0].items.reverse();
-    const order = [groups[1], groups[2], groups[0], groups[3]];
+    const [mode, , list] = MODES.find(([key]) => key === filter) || MODES[0];
+
+    const past = list.filter((x) => x.due && x.due < now).reverse(); // 最近截止的在上面
+    const groups = [
+      ['未来 7 天', list.filter((x) => x.due && x.due >= now && x.due - now < 7 * DAY)],
+      ['更晚', list.filter((x) => x.due && x.due - now >= 7 * DAY)],
+      ['已截止', past],
+      ['无截止时间', list.filter((x) => !x.due)],
+    ].filter(([, items]) => items.length);
 
     return `
       <div class="filter-row" role="group" aria-label="筛选作业">
-        ${[['all', '全部'], ['todo', '待完成'], ['done', '已完成']].map(([key, label]) => `
-          <a class="filter ${mode === key ? 'on' : ''}" data-replace-route href="#/course/${course.id}?tab=assignments${key === 'all' ? '' : '&filter=' + key}">${label}<span>${counts[key]}</span></a>`).join('')}
+        ${MODES.map(([key, label, items]) => `
+          <a class="filter ${mode === key ? 'on' : ''}" ${mode === key ? 'aria-current="true"' : ''} data-replace-route href="${tabHref(course.id, 'assignments')}${key === 'all' ? '' : '&filter=' + key}">${label}<span>${items.length}</span></a>`).join('')}
       </div>
-      ${list.length ? order.filter((g) => g.items.length).map((group) => `
-        <section class="section">
-          <div class="section-head"><h2>${group.label}</h2><span class="section-count">${group.items.length}</span></div>
-          <div class="card list">${group.items.map((a) => assignmentRow(a, course, 'assignments')).join('')}</div>
-        </section>`).join('') : emptyState('check', mode === 'todo' ? '全部完成了' : '还没有完成的作业', '')}
-      ${all.truncated ? '<p class="empty-inline">作业较多，只显示了前一部分</p>' : ''}`;
+      ${groups.length ? groups.map(([label, items]) => `
+        <section class="section" data-key="${label}">
+          <div class="section-head"><h2>${label}</h2><span class="section-count">${items.length}</span></div>
+          <div class="card list">${items.map((x) => assignmentRow(x.a, course, 'assignments')).join('')}</div>
+        </section>`).join('') : emptyState('check', mode === 'todo' ? '全部完成了' : '还没有完成的作业')}
+      ${assignments.truncated ? '<p class="empty-inline">作业较多，只显示了前一部分</p>' : ''}`;
   }
 
-  function assignmentRow(assignment, course, from) {
-    const st = submissionState(assignment.submission);
-    const due = dueMeta(assignment.due_at, st.done);
-    const quiz = assignment.submission_types && assignment.submission_types.includes('online_quiz');
-    const score = assignment.submission && assignment.submission.score != null
-      ? `<span class="row-score">${esc(formatScore(assignment.submission.score))}<small>/${esc(formatScore(assignment.points_possible))}</small></span>` : '';
-    return `<a class="row assignment-row ${st.done ? 'is-done' : ''}" href="#/course/${course.id}/a/${assignment.id}?from=${from}">
-      <span class="row-ico ${st.done ? 'tone-ok' : due.tone === 'danger' ? 'tone-danger' : ''}">${st.done ? icon('check') : icon(quiz ? 'quiz' : 'pen')}</span>
+  function assignmentRow(a, course, from) {
+    const st = assignmentStatus(a);
+    const due = dueMeta(a.due_at, { done: st.done, neutral: st.closed });
+    const sub = a.submission || {};
+    const tone = st.done ? 'tone-ok' : st.overdue || due.tone === 'danger' ? 'tone-danger' : '';
+    return `<a class="row assignment-row ${st.done ? 'is-done' : ''}" href="#/course/${esc(course.id)}/a/${esc(a.id)}?from=${from}">
+      <span class="row-ico ${tone}">${st.done ? icon('check') : icon(isQuiz(a) ? 'quiz' : 'pen')}</span>
       <span class="row-main">
-        <span class="row-title">${esc(assignment.name || '未命名作业')}</span>
-        <span class="row-meta"><span class="due due-${due.tone}">${esc(due.label)}</span><span>${esc(pointsText(assignment.points_possible))}</span></span>
+        <span class="row-title">${esc(a.name || '未命名作业')}</span>
+        <span class="row-meta"><span class="due due-${due.tone}">${esc(due.label)}</span><span>${esc(pointsText(a.points_possible))}</span></span>
       </span>
-      ${score || chip(st.tone, st.label)}
+      ${st.done && sub.score != null && a.points_possible > 0
+        ? `<span class="row-score">${esc(formatScore(sub.score))}<small>/${esc(formatScore(a.points_possible))}</small></span>`
+        : chip(st.tone, (st.done && gradeLabel(a)) || st.label)}
     </a>`;
   }
 
+  /* ---------- 公告 ---------- */
+
   function announcementRow(a, from, showCourse) {
+    const unread = isUnread(a);
     return `<a class="row ann-row" href="#/course/${esc(a.courseId)}/ann/${esc(a.id)}?from=${from}">
-      <span class="mini-dot ${isUnread(a) ? 'unread' : ''}"></span>
+      <span class="mini-dot ${unread ? 'unread' : ''}"></span>
       <span class="row-main">
-        <span class="row-title">${esc(a.title)}</span>
-        <span class="row-excerpt">${esc(htmlToText(a.message, 120))}</span>
+        <span class="row-title">${unread ? '<span class="sr-only">未读：</span>' : ''}${esc(a.title)}</span>
+        <span class="row-excerpt">${esc(excerpt(a))}</span>
         <span class="row-meta">${showCourse ? courseTag(a.courseId) : ''}${a.author ? `<span>${esc(a.author)}</span>` : ''}<span>${esc(fmtRelative(a.postedAt))}</span></span>
       </span>
     </a>`;
   }
 
-  function courseAnnouncementsHtml(list, course) {
-    const items = (list || []).map((a) => normalizeAnnouncement(a, course.id))
-      .sort((a, b) => new Date(b.postedAt || 0) - new Date(a.postedAt || 0));
-    if (!items.length) return emptyState('megaphone', '还没有公告', '');
-    return `<div class="card list">${items.map((a) => announcementRow(a, 'announcements', false)).join('')}</div>`;
+  function announcementsBody(course, { use }) {
+    const res = use(DATA.announcements(course.id));
+    return staleNote(res) + show(res, (raw) => {
+      if (!raw.length) return emptyState('megaphone', '还没有公告');
+      const items = newestFirst(raw.map((a) => normalizeAnnouncement(a, course.id)));
+      return `<div class="card list">${items.map((a) => announcementRow(a, 'announcements', false)).join('')}</div>
+        ${raw.truncated ? `<p class="page-foot">这里只列最近 ${items.length} 条，更早的<a class="link-btn" href="${esc(canvasHref(`/courses/${course.id}/announcements`))}" target="_blank" rel="noopener">在 Canvas 里看</a></p>` : ''}`;
+    });
   }
 
-  function modulesHtml(modules, course, focusId) {
-    const list = (modules || []).filter(Boolean);
-    if (!list.length) return emptyState('layers', '还没有课程模块', '老师整理好资料后会出现在这里');
-    return `
-      <div class="module-tools"><button class="btn btn-ghost btn-sm" data-action="modules-toggle" type="button">全部展开 / 收起</button></div>
-      <div class="stack">${list.map((m, index) => `
-      <details class="card module" id="module-${esc(m.id)}" ${index === 0 || String(m.id) === String(focusId) ? 'open' : ''}>
-        <summary>
-          <span class="module-name">${esc(m.name || `模块 ${index + 1}`)}</span>
-          <span class="module-count">${(m.items || []).filter((i) => String(i.type).toLowerCase() !== 'subheader').length} 项</span>
-          ${icon('down', 'module-caret')}
-        </summary>
-        <div class="module-items">
-          ${(m.items || []).map((item) => moduleItemRow(item, course)).join('') || '<p class="empty-inline">这个模块还没有内容</p>'}
-        </div>
-      </details>`).join('')}</div>`;
+  /* ---------- 模块 ---------- */
+
+  function modulesBody(course, { query, use, peek }) {
+    const res = use(DATA.modules(course.id));
+    const focusId = query.get('module');
+    peek(DATA.assignments(course.id)); // 测验要靠作业列表对应到站内页面
+    return staleNote(res) + show(res, (modules) => {
+      const list = modules.filter(Boolean);
+      if (!list.length) return emptyState('layers', '还没有课程模块', '老师整理好资料后会出现在这里');
+      return `
+        <div class="module-tools"><button class="btn btn-ghost btn-sm" data-action="modules-toggle" type="button">全部展开 / 收起</button></div>
+        <div class="stack">${list.map((m, index) => {
+          const focus = String(m.id) === focusId;
+          const count = Array.isArray(m.items) ? m.items.filter((i) => String(i.type).toLowerCase() !== 'subheader').length : m.items_count || 0;
+          const opens = parseDate(m.unlock_at);
+          const locked = m.state === 'locked' ? (opens && opens > new Date() ? `${fmtDateTime(opens)} 开放` : '未开放') : '';
+          return `<details class="card module ${focus ? 'module-focus' : ''}" id="module-${esc(m.id)}" ${index === 0 || focus ? 'open' : ''}>
+            <summary>
+              <span class="module-name">${esc(m.name || `模块 ${index + 1}`)}</span>
+              ${locked ? chip('muted', locked) : ''}
+              <span class="module-count">${count} 项</span>
+              ${icon('down', 'module-caret')}
+            </summary>
+            <div class="module-items">${moduleItemsHtml(m, count, course)}</div>
+          </details>`;
+        }).join('')}</div>
+        ${modules.truncated ? '<p class="empty-inline">模块较多，只显示了前一部分</p>' : ''}`;
+    });
+  }
+
+  function moduleItemsHtml(m, count, course) {
+    if (Array.isArray(m.items) && m.items.length) return m.items.map((item) => moduleItemRow(item, course)).join('');
+    if (!count) return '<p class="empty-inline module-empty">这个模块还没有内容</p>';
+    return `<p class="empty-inline module-empty">有 ${count} 项内容没加载出来。<button class="link-btn" data-action="refresh" type="button">刷新试试</button>，或<a class="link-btn" href="${esc(canvasHref(`/courses/${course.id}/modules/${m.id}`))}" target="_blank" rel="noopener">在 Canvas 里看</a></p>`;
   }
 
   function extractPageSlug(item) {
@@ -1869,67 +1514,80 @@
     try { return decodeURIComponent(clean); } catch (e) { return clean; }
   }
 
+  /** 模块里的一项能不能在这里打开：能就返回 { route } 或 { file }，不能返回 null */
+  function moduleTarget(item, course) {
+    const type = String(item.type || '').toLowerCase();
+    if (type === 'file' && item.content_id) return { file: item.content_id };
+    if (type === 'page') {
+      const slug = extractPageSlug(item);
+      return slug ? { route: routeFor({ kind: 'page', courseId: course.id, slug }) } : null;
+    }
+    if (type === 'assignment' && item.content_id) return { route: routeFor({ kind: 'assignment', courseId: course.id, id: item.content_id }) };
+    if (type === 'discussion' && item.content_id) return { route: routeFor({ kind: 'announcement', courseId: course.id, id: item.content_id }) };
+    if (type === 'quiz') {
+      const a = peekList(DATA.assignments(course.id)).find((x) => x.quiz_id != null && String(x.quiz_id) === String(item.content_id));
+      return a ? { route: routeFor({ kind: 'assignment', courseId: course.id, id: a.id }) } : null;
+    }
+    if (type === 'externalurl') {
+      const target = internalTarget(item.external_url || item.url, API.canvasOrigin());
+      if (target && target.kind === 'file') return { file: target.id };
+      return target ? { route: routeFor(target) } : null;
+    }
+    return null;
+  }
+
+  const MODULE_TYPES = {
+    assignment: ['作业', 'pen'], quiz: ['测验', 'quiz'], file: ['文件', 'file'], page: ['页面', 'page'],
+    discussion: ['讨论', 'chat'], externaltool: ['工具', 'external'], externalurl: ['链接', 'link'],
+  };
+
   function moduleItemRow(item, course) {
     const type = String(item.type || '').toLowerCase();
     const title = esc(item.title || '');
-    const indent = item.indent ? ` style="--indent:${Math.min(4, item.indent)}"` : '';
     if (type === 'subheader') return `<div class="module-sub">${title}</div>`;
 
-    const fileButton = (id, href) => `<button class="module-item" data-action="download-file" type="button"
-        data-file="${esc(id)}" data-name="${esc(item.title || '文件')}" data-href="${esc(href || '')}"${indent}>
-        <span class="mi-ico">${icon('file')}</span><span class="mi-title">${title}</span><span class="mi-type">文件</span>${icon('download', 'row-arrow')}
-      </button>`;
-    const pageLink = (courseId, slug) => `<a class="module-item" href="#/course/${courseId}/page/${encodeURIComponent(slug)}?from=modules"${indent}>
-        <span class="mi-ico">${icon('page')}</span><span class="mi-title">${title}</span><span class="mi-type">页面</span>${icon('right', 'row-arrow')}
-      </a>`;
+    const indent = item.indent ? ` style="--indent:${Math.min(4, Number(item.indent) || 0)}"` : '';
+    const [label, ic] = MODULE_TYPES[type] || ['内容', 'link'];
+    const inner = (arrow) => `<span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}</span><span class="mi-type">${label}</span>${arrow ? icon(arrow, 'row-arrow') : ''}`;
+    // 外部工具的 external_url 是启动接口，直接打开没用，要从 Canvas 里进
+    const outside = linkHref(type === 'externalurl' ? item.external_url || item.html_url : item.html_url);
+    const target = moduleTarget(item, course);
 
-    // 文件：站内直接下载（拿 Canvas 的签名链接）
-    if (type === 'file' && item.content_id) return fileButton(item.content_id, item.html_url);
-    // 页面 / 作业：站内打开
-    const pageSlug = extractPageSlug(item);
-    if (type === 'page' && pageSlug && course) return pageLink(course.id, pageSlug);
-    if (type === 'assignment' && item.content_id && course) {
-      return `<a class="module-item" href="#/course/${course.id}/a/${esc(item.content_id)}?from=modules"${indent}>
-        <span class="mi-ico">${icon('pen')}</span><span class="mi-title">${title}</span><span class="mi-type">作业</span>${icon('right', 'row-arrow')}
-      </a>`;
+    if (target && target.file) {
+      return `<button class="module-item" data-action="download-file" type="button" data-file="${esc(target.file)}" data-name="${esc(item.title || '文件')}" data-href="${esc(outside)}"${indent}>${inner('download')}</button>`;
     }
-    if (type === 'externalurl' && (item.external_url || item.url)) {
-      const target = internalTargetFromUrl(item.external_url || item.url);
-      if (target && target.kind === 'page') return pageLink(target.courseId, target.slug);
-      if (target && target.kind === 'file') return fileButton(target.id, item.external_url || item.url);
+    if (target && target.route) {
+      return `<a class="module-item" href="${esc(target.route)}${target.route.includes('?') ? '' : '?from=modules'}"${indent}>${inner('right')}</a>`;
     }
-
-    const label = { assignment: '作业', quiz: '测验', file: '文件', page: '页面', discussion: '讨论', externaltool: '工具', externalurl: '链接' }[type] || '内容';
-    const ic = { quiz: 'quiz', discussion: 'chat', assignment: 'pen', file: 'file', page: 'page', externalurl: 'link' }[type] || 'link';
-    const href = item.external_url || (item.html_url ? canvasHref(item.html_url) : '');
-    if (!href) return `<div class="module-item"${indent}><span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}</span><span class="mi-type">${label}</span></div>`;
-    return `<a class="module-item" href="${esc(href)}" target="_blank" rel="noopener"${indent}>
-      <span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}</span><span class="mi-type">${label}</span>${icon('external', 'row-arrow')}
-    </a>`;
+    if (outside) return `<a class="module-item" href="${esc(outside)}" target="_blank" rel="noopener"${indent}>${inner('external')}</a>`;
+    return `<div class="module-item"${indent}>${inner('')}</div>`;
   }
 
   /* ---------- 成绩构成：每项占比 + 已得分 ---------- */
 
-  function fmtPct(value) {
-    if (value == null || !Number.isFinite(value)) return '—';
-    const abs = Math.abs(value);
-    const text = abs >= 10 ? value.toFixed(1) : value.toFixed(2);
-    return text.replace(/\.?0+$/, '') || '0';
+  const GRADE_TARGETS = [50, 65, 75, 85];
+  const clampPct = (x) => Math.max(0, Math.min(100, x));
+
+  function gradesBody(course, { use }) {
+    // 优先用作业分组算占比；学校关了这个接口，就退回只列已评分作业
+    const res = use(DATA.groups(course.id));
+    if (!isDenied(res)) return staleNote(res) + show(res, (groups) => gradeBreakdownHtml(groups, course));
+    const fallback = use(DATA.assignments(course.id));
+    return staleNote(fallback) + show(fallback, (assignments) => gradeListHtml(assignments, course));
   }
 
-  const GRADE_TARGETS = [50, 65, 75, 85];
-
   function gradeBreakdownHtml(groups, course) {
-    const r = window.CanvasGrades.computeCourseGrade(groups, { weighted: !!course.apply_assignment_group_weights });
+    const r = computeCourseGrade(groups, { weighted: !!course.apply_assignment_group_weights });
     const canvas = courseGrade(course);
     const counting = r.groups.some((g) => g.items.some((x) => x.state === 'graded' || x.state === 'pending'));
     if (!counting) {
       return `${canvas.score != null ? `<div class="grade-hero card"><div><p class="muted">Canvas 当前成绩</p><p class="big-score">${esc(formatScore(canvas.score))}<small>%</small></p></div></div>` : ''}
         ${emptyState('chart', '这门课还没有计分的作业', '老师发布带分值的作业后，这里会算出每项占比')}`;
     }
-    const color = courseColor(course);
     const differs = canvas.score != null && r.current != null && Math.abs(canvas.score - r.current) >= 0.1;
-    const w = (x) => Math.max(0, Math.min(100, x));
+    // 有的课权重合计超过 100（多出来的是加分），条形图和「共」都按实际合计画
+    const total = Math.max(100, r.totalWeight);
+    const width = (x) => clampPct((x / total) * 100);
 
     const targets = GRADE_TARGETS.map((t) => {
       const need = r.needed(t);
@@ -1941,7 +1599,7 @@
       return `<div class="target tone-${tone}"><b>${t}</b><span>${esc(text)}</span></div>`;
     }).join('');
 
-    const summary = `<div class="card grade-calc" style="--c:${color}">
+    const summary = `<div class="card grade-calc">
       <div class="gc-top">
         <div>
           <p class="muted">当前得分 <small>（只按已评分作业）</small></p>
@@ -1950,11 +1608,11 @@
         </div>
         <div class="gh-side">
           <p>${r.weighted ? '按分组加权' : '按分值合计'}</p>
-          <p>已评分 <b>${esc(fmtPct(r.gradedWeight))}%</b> / 100%</p>
+          <p>已评分 <b>${esc(fmtPct(r.gradedWeight))}%</b> / ${esc(fmtPct(total))}%</p>
         </div>
       </div>
       <div class="gc-bar" role="img" aria-label="总评构成：已拿到 ${esc(fmtPct(r.earned))}%，已扣 ${esc(fmtPct(r.lost))}%，未评分 ${esc(fmtPct(r.remaining))}%">
-        <span class="gc-earned" style="width:${w(r.earned)}%"></span><span class="gc-lost" style="width:${w(r.lost)}%"></span>
+        <span class="gc-earned" style="width:${width(r.earned)}%"></span><span class="gc-lost" style="width:${width(r.lost)}%"></span>
       </div>
       <div class="gc-legend">
         <span><i class="gc-earned"></i>已拿到 <b>${esc(fmtPct(r.earned))}%</b></span>
@@ -1971,17 +1629,17 @@
       const rules = [];
       if (g.rules && g.rules.drop_lowest) rules.push(`去掉最低 ${g.rules.drop_lowest} 次`);
       if (g.rules && g.rules.drop_highest) rules.push(`去掉最高 ${g.rules.drop_highest} 次`);
-      return `<section class="section grade-group">
+      return `<section class="section grade-group" data-key="group-${esc(g.id)}">
         <div class="section-head">
           <h2>${esc(g.name)}</h2>
           <span class="gg-meta">占总评 <b>${esc(fmtPct(g.weight))}%</b>${g.pct != null ? ` · 组内 ${esc(fmtPct(g.pct))}%` : ''}</span>
         </div>
-        <div class="gg-bar"><span style="width:${g.weight > 0 ? w((g.earned / g.weight) * 100) : 0}%"></span></div>
+        <div class="gg-bar"><span style="width:${g.weight > 0 ? clampPct((g.earned / g.weight) * 100) : 0}%"></span></div>
         <p class="gg-note">已拿到 ${esc(fmtPct(g.earned))}% / ${esc(fmtPct(g.weight))}%${rules.length ? ' · ' + esc(rules.join('，')) : ''}</p>
         <div class="card list">${g.items.map((x) => {
           const st = STATE[x.state];
           const counts = x.state === 'graded' || x.state === 'pending';
-          return `<a class="row grade-item ${counts ? '' : 'is-done'}" href="#/course/${course.id}/a/${esc(x.id)}?from=grades">
+          return `<a class="row grade-item ${counts ? '' : 'is-done'}" href="#/course/${esc(course.id)}/a/${esc(x.id)}?from=grades">
             <span class="row-main">
               <span class="row-title">${esc(x.name)}</span>
               <span class="row-meta">
@@ -2001,8 +1659,8 @@
     return summary + groupsHtml + `<p class="page-foot">占比按 Canvas 里的作业分组${r.weighted ? '权重' : '分值'}计算；去分规则只按已评分作业估算。最终成绩以 Canvas 为准。</p>`;
   }
 
-  function courseGradesHtml(assignments, course) {
-    const list = (assignments || []).filter((a) => a.submission && (a.submission.score != null || a.submission.grade != null))
+  function gradeListHtml(assignments, course) {
+    const list = assignments.filter((a) => a.submission && (a.submission.score != null || a.submission.grade != null))
       .sort((a, b) => new Date(b.submission.graded_at || b.due_at || 0) - new Date(a.submission.graded_at || a.due_at || 0));
     const grade = courseGrade(course);
     const pcts = list.filter((a) => a.points_possible > 0 && a.submission.score != null).map((a) => (a.submission.score / a.points_possible) * 100);
@@ -2013,10 +1671,10 @@
     </div>`;
     if (!list.length) return summary + emptyState('chart', '还没有已评分的作业明细', '老师评分后会出现在这里');
     return summary + `<div class="card list">${list.map((a) => {
-      const score = a.submission.score;
+      const { score } = a.submission;
       const possible = a.points_possible || 0;
-      const pct = possible > 0 && score != null ? Math.max(0, Math.min(100, (score / possible) * 100)) : null;
-      return `<a class="row grade-row" href="#/course/${course.id}/a/${a.id}?from=grades">
+      const pct = possible > 0 && score != null ? clampPct((score / possible) * 100) : null;
+      return `<a class="row grade-row" href="#/course/${esc(course.id)}/a/${esc(a.id)}?from=grades">
         <span class="row-main">
           <span class="row-title">${esc(a.name)}</span>
           <span class="bar"><span style="width:${pct == null ? 0 : pct}%"></span></span>
@@ -2028,133 +1686,102 @@
 
   /* ============================ 页面：公告 ============================ */
 
-  async function feedView({ query, seq, force, keepScroll }) {
-    if (!keepScroll) app.innerHTML = skeleton('page');
-    const cRes = await settle(loadCourses(force));
-    if (stale(seq)) return;
-    if (!cRes.ok) {
-      if (handleAuthError(cRes.error)) return;
-      app.innerHTML = `<div class="page">${pageHeader('公告')}${errorBox(cRes.error)}</div>`;
-      return;
-    }
-    const courses = state.courses || [];
-    const res = await settle(loadFeed(courses, force));
-    if (stale(seq)) return;
-    if (!res.ok && handleAuthError(res.error)) return;
-
+  function feedView({ query, use }) {
+    const courseRes = use(DATA.courses);
+    const res = courseRes.data ? use(DATA.feed) : courseRes;
+    const ready = !!courseRes.data && res.data !== undefined;
     const filter = query.get('course') || '';
-    const all = res.ok ? res.data.map((a) => normalizeAnnouncement(a)).sort((a, b) => new Date(b.postedAt || 0) - new Date(a.postedAt || 0)) : [];
+    const all = ready ? feedItems() : [];
     const list = filter ? all.filter((a) => String(a.courseId) === filter) : all;
     const unread = all.filter(isUnread).length;
 
-    app.innerHTML = `
-      <div class="page page-feed">
+    return {
+      title: '公告',
+      html: page(`
         ${pageHeader('公告', {
-          sub: res.ok ? `<span id="feed-sub">最近 45 天 · ${unread ? `<b class="t-accent">${unread} 条未读</b>` : '全部已读'}</span>${unread ? ' <button class="btn btn-ghost btn-sm feed-read-btn" data-action="mark-all-read" type="button">全部标为已读</button>' : ''}` : '',
+          sub: ready ? `<span>最近 ${FEED_DAYS} 天 · ${unread ? `<b class="t-accent">${unread} 条未读</b>` : '全部已读'}</span>${unread ? ' <button class="btn btn-ghost btn-sm feed-read-btn" data-action="mark-all-read" type="button">全部标为已读</button>' : ''}` : '',
         })}
-        <div class="chip-scroll" role="group" aria-label="按课程筛选">
-          <a class="filter ${filter ? '' : 'on'}" href="#/feed" data-replace-route>全部<span>${all.length}</span></a>
-          ${courses.map((c) => {
-            const n = all.filter((a) => String(a.courseId) === String(c.id)).length;
-            return `<a class="filter ${filter === String(c.id) ? 'on' : ''}" href="#/feed?course=${c.id}" data-replace-route>
-              <i class="dot" style="--c:${courseColor(c)}"></i>${esc(courseCode(c))}<span>${n}</span></a>`;
+        ${staleNote(courseRes, res)}
+        ${courses().length ? `<div class="chip-scroll" role="group" aria-label="按课程筛选">
+          <a class="filter ${filter ? '' : 'on'}" ${filter ? '' : 'aria-current="true"'} href="#/feed" data-replace-route>全部<span>${ready ? all.length : ''}</span></a>
+          ${courses().map((c) => {
+            const on = filter === String(c.id);
+            return `<a class="filter ${on ? 'on' : ''}" ${on ? 'aria-current="true"' : ''} href="#/feed?course=${esc(c.id)}" data-replace-route>
+              <i class="dot" style="--c:${colorOf(c.id)}"></i>${esc(courseCode(c))}<span>${ready ? all.filter((a) => String(a.courseId) === String(c.id)).length : ''}</span></a>`;
           }).join('')}
-        </div>
-        ${!res.ok ? errorBox(res.error) : list.length
+        </div>` : ''}
+        ${show(ready ? res : { ...res, data: undefined }, () => (list.length
           ? `<div class="card list feed-list">${list.map((a) => announcementRow(a, 'feed', true)).join('')}</div>`
-          : emptyState('megaphone', '没有公告', filter ? '这门课最近 45 天没有发公告' : '最近 45 天各门课都没有发公告')}
-      </div>`;
+          : emptyState('megaphone', '没有公告', `${filter ? '这门课' : ''}最近 ${FEED_DAYS} 天${filter ? '' : '各门课都'}没有发公告`)))}`, 'page-feed'),
+    };
   }
 
   /* ============================ 页面：成绩 ============================ */
 
-  async function gradesView({ seq, force, keepScroll }) {
-    if (!keepScroll) app.innerHTML = skeleton('page');
-    const res = await settle(loadCourses(force));
-    if (stale(seq)) return;
-    if (!res.ok) {
-      if (handleAuthError(res.error)) return;
-      app.innerHTML = `<div class="page">${pageHeader('成绩')}${errorBox(res.error)}</div>`;
-      return;
-    }
-    const courses = state.courses || [];
+  function gradesView({ use, peek }) {
+    const res = use(DATA.courses);
+    const list = courses();
 
-    // 成绩构成估算：和课程成绩页同一套算法，主分数仍用 Canvas 官方成绩
-    const estimates = new Map();
-    await mapLimit(courses, 3, async (c) => {
-      try {
-        const groups = await cached(`groups:${c.id}`, 300000, () => API.assignmentGroups(c.id), force);
-        const r = window.CanvasGrades.computeCourseGrade(groups, { weighted: !!c.apply_assignment_group_weights });
-        if (r && r.current != null) estimates.set(String(c.id), r.current);
-      } catch (e) { /* 拿不到作业分组就不显示估算 */ }
+    // 成绩构成估算：和课程成绩页同一套算法。主分数优先用 Canvas 官方分，没有官方分才用估算补位
+    const rows = list.map((c) => {
+      const groups = use(DATA.groups(c.id));
+      const official = courseGrade(c);
+      const estimate = groups.data ? computeCourseGrade(groups.data, { weighted: !!c.apply_assignment_group_weights }).current : null;
+      return { c, groups, grade: official.grade, official: official.score, estimate, score: official.score != null ? official.score : estimate };
     });
-    if (stale(seq)) return;
+    const graded = rows.filter((x) => x.score != null);
+    const avg = graded.length ? graded.reduce((s, x) => s + x.score, 0) / graded.length : null;
+    const best = graded.slice().sort((a, b) => b.score - a.score)[0];
+    const estimated = graded.some((x) => x.official == null);
 
-    // 主分数：Canvas 官方分优先，没有官方分时用构成估算补位
-    const effective = new Map();
-    courses.forEach((c) => {
-      const official = courseGrade(c).score;
-      const est = estimates.has(String(c.id)) ? estimates.get(String(c.id)) : null;
-      effective.set(String(c.id), { score: official != null ? official : est, official, est });
-    });
-    const graded = courses.filter((c) => effective.get(String(c.id)).score != null);
-    const avg = graded.length ? graded.reduce((s, c) => s + effective.get(String(c.id)).score, 0) / graded.length : null;
-    const best = graded.slice().sort((a, b) => effective.get(String(b.id)).score - effective.get(String(a.id)).score)[0];
-    const estimatedCount = graded.filter((c) => effective.get(String(c.id)).official == null).length;
+    // 最近出分：分组数据里就有每份作业的得分，不用另外请求
+    const recent = rows.flatMap(({ c, groups }) => (groups.data ? groups.data.flatMap((g) => g.assignments || []) : peek(DATA.assignments(c.id)) || [])
+      .filter((a) => a.submission && a.submission.score != null && !submissionState(a.submission).missing)
+      .map((a) => ({ a, c, at: a.submission.graded_at || a.submission.submitted_at || a.due_at })))
+      .sort((x, y) => new Date(y.at || 0) - new Date(x.at || 0)).slice(0, 8);
 
-    // 最近出分：用已经缓存的各课作业数据，不额外发请求
-    const recent = [];
-    courses.forEach((c) => {
-      (peek(`assignments:${c.id}`) || []).forEach((a) => {
-        if (a.submission && a.submission.score != null) recent.push({ a, c, at: a.submission.graded_at || a.submission.submitted_at || a.due_at });
-      });
-    });
-    recent.sort((x, y) => new Date(y.at || 0) - new Date(x.at || 0));
-
-    app.innerHTML = `
-      <div class="page">
-        ${pageHeader('成绩', { sub: `${graded.length} / ${courses.length} 门已出分` })}
-        ${!courses.length ? emptyState('chart', '还没有课程', '') : `
+    return {
+      title: '成绩',
+      html: page(`
+        ${pageHeader('成绩', { sub: res.data ? `${graded.length} / ${list.length} 门已出分` : '' })}
+        ${staleNote(res, ...rows.map((x) => x.groups))}
+        ${show(res, () => (list.length ? `
         <div class="grade-overview">
           <div class="card grade-hero">
-            <div><p class="muted">平均分${estimatedCount ? '（含构成估算）' : '（已出分课程）'}</p><p class="big-score">${avg != null ? avg.toFixed(1) + '<small>%</small>' : '—'}</p></div>
-            ${best ? `<div class="gh-side"><p>最高</p><p><b>${esc(courseCode(best))}</b> · ${esc(formatScore(effective.get(String(best.id)).score))}%</p></div>` : ''}
+            <div><p class="muted">平均分${estimated ? '（含构成估算）' : '（已出分课程）'}</p><p class="big-score">${avg != null ? avg.toFixed(1) + '<small>%</small>' : '—'}</p></div>
+            ${best ? `<div class="gh-side"><p>最高</p><p><b>${esc(courseCode(best.c))}</b> · ${esc(formatScore(best.score))}%</p></div>` : ''}
           </div>
           <div class="card list grade-courses">
-            ${courses.map((c) => {
-              const g = courseGrade(c);
-              const e = effective.get(String(c.id));
-              const score = e.score;
-              const showsEstimate = e.official == null && e.est != null;
-              return `<a class="row grade-row" href="#/course/${c.id}?tab=grades" style="--c:${courseColor(c)}">
-                <span class="dot" style="--c:${courseColor(c)}"></span>
+            ${rows.map((x) => {
+              const byEstimate = x.official == null && x.estimate != null;
+              return `<a class="row grade-row" href="${tabHref(x.c.id, 'grades')}" style="--c:${colorOf(x.c.id)}">
+                <span class="dot"></span>
                 <span class="row-main">
-                  <span class="row-title">${esc(splitCourseTitle(c).name)}</span>
-                  <span class="bar"><span style="width:${score != null ? Math.max(2, Math.min(100, score)) : 0}%"></span></span>
+                  <span class="row-title">${esc(splitCourseTitle(x.c).name)}</span>
+                  <span class="bar"><span style="width:${x.score != null ? Math.max(2, clampPct(x.score)) : 0}%"></span></span>
                   <span class="row-meta">
-                    <span>${esc(courseCode(c))}</span>
-                    ${g.grade ? `<span>${esc(g.grade)}</span>` : ''}
-                    ${showsEstimate ? '<span>Canvas 暂无分数 · 按构成估算</span>' : (e.est != null ? `<span>构成估算 ${esc(fmtPct(e.est))}%</span>` : '')}
+                    <span>${esc(courseCode(x.c))}</span>
+                    ${x.grade ? `<span>${esc(x.grade)}</span>` : ''}
+                    ${byEstimate ? '<span>Canvas 暂无分数 · 按构成估算</span>' : x.estimate != null ? `<span>构成估算 ${esc(fmtPct(x.estimate))}%</span>` : ''}
                   </span>
                 </span>
-                <span class="gr-num">${showsEstimate ? '<em class="est-tag">估算</em>' : ''}<b>${score != null ? esc(formatScore(score)) : '—'}</b>${score != null ? '<small>%</small>' : ''}</span>
+                <span class="gr-num">${byEstimate ? '<em class="est-tag">估算</em>' : ''}<b>${x.score != null ? esc(formatScore(x.score)) : '—'}</b>${x.score != null ? '<small>%</small>' : ''}</span>
               </a>`;
             }).join('')}
           </div>
         </div>
         <p class="page-foot">主分数优先用 Canvas 官方成绩；官方没有分数时用「构成估算」补位（按作业分组权重与已评分作业计算）。</p>
-        ${recent.length ? `<section class="section">
+        ${recent.length ? `<section class="section" data-key="recent">
           <div class="section-head"><h2>最近出分</h2></div>
-          <div class="card list">${recent.slice(0, 8).map(({ a, c }) => {
+          <div class="card list">${recent.map(({ a, c }) => {
             const pct = a.points_possible > 0 ? (a.submission.score / a.points_possible) * 100 : null;
-            return `<a class="row" href="#/course/${c.id}/a/${a.id}?from=grades">
+            return `<a class="row" href="#/course/${esc(c.id)}/a/${esc(a.id)}?from=grades">
               <span class="row-main"><span class="row-title">${esc(a.name)}</span><span class="row-meta">${courseTag(c.id)}${a.submission.graded_at ? `<span>${esc(fmtRelative(a.submission.graded_at))}</span>` : ''}</span></span>
               <span class="row-score">${esc(formatScore(a.submission.score))}<small>/${esc(formatScore(a.points_possible))}</small>${pct != null ? `<em>${pct.toFixed(0)}%</em>` : ''}</span>
             </a>`;
           }).join('')}</div>
-        </section>` : ''}`}
-      </div>`;
-    prefetchCourses(courses);
+        </section>` : ''}` : emptyState('chart', '还没有课程')))}`),
+    };
   }
 
   /* ============================ 页面：设置 ============================ */
@@ -2170,23 +1797,24 @@
     return String(url || '').replace(/^https?:\/\//i, 'webcal://');
   }
 
-  async function meView({ seq }) {
-    const res = await settle(ensureProfile(false));
-    if (stale(seq)) return;
-    if (!res.ok && handleAuthError(res.error)) return;
-    const profile = res.ok ? res.data : state.profile;
-    const local = API.isLocalServer();
+  function meView({ use }) {
+    const res = use(DATA.profile);
+    const profile = res.data;
     const theme = config.theme || 'auto';
     const feed = calendarFeedUrl(profile);
+    const zone = profile && profile.time_zone;
+    const via = config.proxyUrl ? '云端代理' : window.__CANVAS_LITE_LOCAL__ ? '本机代理' : API.isLocalServer() ? '网站自带的代理' : '直连';
 
-    app.innerHTML = `
-      <div class="page page-me">
+    return {
+      title: '设置',
+      html: page(`
         ${pageHeader('设置')}
+        ${staleNote(res)}
         <section class="card profile-card">
           <span class="avatar">${avatarHtml(profile, 56)}</span>
           <div class="profile-main">
-            <p class="profile-name">${esc(fullName(profile))}</p>
-            <p class="profile-sub">${esc((profile && (profile.login_id || profile.email)) || '')}</p>
+            <p class="profile-name">${esc(profile ? fullName(profile) : isLoading(res) ? '正在加载…' : '账号信息没加载出来')}</p>
+            <p class="profile-sub">${esc((profile && (profile.login_id || profile.email || profile.primary_email)) || '')}</p>
           </div>
         </section>
 
@@ -2197,7 +1825,7 @@
               <span class="setting-label">外观</span>
               <div class="seg" role="group" aria-label="外观">
                 ${[['auto', '跟随系统', 'monitor'], ['light', '浅色', 'sun'], ['dark', '深色', 'moon']].map(([key, label, ic]) => `
-                  <button class="seg-btn ${theme === key ? 'on' : ''}" data-action="theme" data-value="${key}" type="button">${icon(ic)}<span>${label}</span></button>`).join('')}
+                  <button class="seg-btn ${theme === key ? 'on' : ''}" aria-pressed="${theme === key}" data-action="theme" data-value="${key}" type="button">${icon(ic)}<span>${label}</span></button>`).join('')}
               </div>
             </div>
             <label class="setting-row">
@@ -2230,7 +1858,7 @@
             ` : `
             <div class="setting-row">
               <span class="setting-label">日历订阅</span>
-              <span class="setting-value">学校没有提供</span>
+              <span class="setting-value">${profile ? '学校没有提供' : '还没加载出来'}</span>
             </div>
             `}
           </div>
@@ -2242,9 +1870,10 @@
           <div class="card list">
             <div class="setting-row"><span class="setting-label">Canvas 地址</span><span class="setting-value mono">${esc(config.baseUrl || '未设置')}</span></div>
             <div class="setting-row"><span class="setting-label">令牌</span><span class="setting-value mono">••••${esc((config.token || '').slice(-4))}</span></div>
-            <div class="setting-row"><span class="setting-label">连接方式</span><span class="setting-value">${local && !config.proxyUrl ? '本机代理' : config.proxyUrl ? '云端代理' : '直连'}</span></div>
+            <div class="setting-row"><span class="setting-label">连接方式</span><span class="setting-value">${via}</span></div>
             ${config.proxyUrl ? `<div class="setting-row"><span class="setting-label">代理地址</span><span class="setting-value mono">${esc(config.proxyUrl)}</span></div>` : ''}
           </div>
+          ${zone && !sameClock(zone) ? `<p class="setting-hint">这里的时间都按这台设备的时区显示。你在 Canvas 里设的时区是 ${esc(zone)}，和设备不一样，对截止时间时留意一下。</p>` : ''}
         </section>
 
         <section class="section">
@@ -2264,169 +1893,228 @@
         </section>
 
         <button class="btn btn-danger btn-block" data-action="logout" type="button">${icon('logout')} 退出登录 / 换账号</button>
-        <p class="page-foot">Canvas Lite v${VERSION} · 非官方客户端，只读取你自己的 Canvas 数据</p>
-      </div>`;
+        <p class="page-foot">Canvas Lite v${VERSION} · 非官方客户端，只读取你自己的 Canvas 数据</p>`, 'page-me'),
+    };
   }
 
   /* ============================ 详情面板 ============================ */
 
-  function openPanel() {
-    const dock = dockQuery.matches;
-    root.classList.toggle('panel-dock', dock);
-    if (!panel.hidden) return;
-    panel.hidden = false;
-    scrim.hidden = dock;
-    root.classList.add('panel-open');
-    requestAnimationFrame(() => panel.classList.add('in'));
+  function decodePart(text) {
+    try { return decodeURIComponent(text); } catch (e) { return text; }
   }
 
-  function closePanel() {
-    if (panel.hidden) return;
-    ++state.panelSeq;
+  function openDetail(matched, route, scroll) {
+    Object.assign(detail, { view: matched.view, params: matched.params.map(decodePart), query: route.query, hash: route.hash, focusHeading: true });
+    root.classList.toggle('panel-dock', dockQuery.matches);
+    scrim.hidden = dockQuery.matches;
+    if (!detail.open) {
+      detail.open = true;
+      panel.hidden = false;
+      root.classList.add('panel-open');
+      requestAnimationFrame(() => panel.classList.add('in'));
+    }
+    updateInert();
+    if (matched.kind === 'ann' && !state.seen.has(detail.params[1])) {
+      markSeen([detail.params[1]]);
+      paintBase(); // 列表里的未读点和角标一起消掉
+    }
+    paintDetail({ renew: true, reset: true });
+    panelBody.scrollTop = 0;
+    want.panel = scroll;
+    applyScroll();
+    prefetchSoon();
+  }
+
+  function closeDetail() {
+    if (!detail.open) return;
+    const row = panel.contains(document.activeElement) && $('#app .is-active');
+    Object.assign(detail, createArea(), { open: false });
     panel.classList.remove('in');
     panel.hidden = true;
     scrim.hidden = true;
     root.classList.remove('panel-open', 'panel-dock');
     panelBody.innerHTML = '';
-    $$('.row.is-active').forEach((el) => el.classList.remove('is-active'));
+    updateInert();
+    highlightActiveRow();
+    if (row) row.focus({ preventScroll: true }); // 焦点还给刚才点开的那一行，键盘可以接着往下走
   }
 
   function highlightActiveRow() {
-    $$('#app .is-active').forEach((el) => el.classList.remove('is-active'));
-    const path = location.hash.split('?')[0];
-    $$('#app a[href^="#/course/"]').forEach((a) => {
-      if (a.getAttribute('href').split('?')[0] === path) a.classList.add('is-active');
-    });
+    const path = detail.open ? detail.hash.split('?')[0] : null;
+    $$('#app a[href^="#/course/"]').forEach((a) => a.classList.toggle('is-active', a.getAttribute('href').split('?')[0] === path));
   }
 
-  async function renderDetail(detail, route) {
-    const seq = ++state.panelSeq;
-    panelBody.innerHTML = panelBar(detail.params[0]) + skeleton('panel');
-    panelBody.scrollTop = 0;
+  function paintDetail({ renew = false, reset = false } = {}) {
+    const out = draw(detail, renew);
+    detail.watching.add(DATA.courses.key); // 顶上要写课程名
+    const html = `${panelBar(detail.params[0], out.href)}<article class="panel-pad detail">${out.html}</article>`;
+    if (reset) panelBody.innerHTML = html;
+    else patch(panelBody, html);
+    panel.setAttribute('aria-label', detail.title || '详情');
     highlightActiveRow();
-    try {
-      if (!state.courses) await settle(loadCourses(false));
-      if (seq !== state.panelSeq) return;
-      await detail.view({ params: detail.params, query: route.query, seq });
-    } catch (err) {
-      if (seq !== state.panelSeq) return;
-      if (handleAuthError(err)) return;
-      panelBody.innerHTML = panelBar(detail.params[0]) + `<div class="panel-pad">${errorBox(err)}</div>`;
-    }
-    if (seq === state.panelSeq) {
-      const heading = $('#panel-body h1');
-      if (heading) heading.focus({ preventScroll: true });
+    updateTitle();
+    applyScroll();
+    const heading = detail.focusHeading && $('h1', panelBody);
+    if (heading) {
+      detail.focusHeading = false;
+      heading.focus({ preventScroll: true });
     }
   }
 
-  function panelBar(courseId, externalHref) {
+  function panelBar(courseId, href) {
     const course = findCourse(courseId);
-    const prev = history.state && history.state.canvasLiteFrom;
-    const canStepBack = isDetailHash(prev);
+    const canStepBack = isDetailHash(history.state && history.state.canvasLiteFrom);
     return `<div class="panel-bar">
       <button class="icon-btn panel-back ${canStepBack ? 'can-step' : ''}" data-action="panel-back" type="button" aria-label="返回" title="返回">${icon('left')}</button>
-      ${course ? `<a class="panel-course" href="#/course/${esc(course.id)}" style="--c:${courseColor(course)}"><span class="dot"></span>${esc(courseCode(course))}<span class="pc-name">${esc(splitCourseTitle(course).name)}</span></a>` : '<span></span>'}
+      ${course ? `<a class="panel-course" href="#/course/${esc(course.id)}" style="--c:${colorOf(course.id)}"><span class="dot"></span>${esc(courseCode(course))}<span class="pc-name">${esc(splitCourseTitle(course).name)}</span></a>` : '<span></span>'}
       <span class="panel-actions">
-        ${externalHref ? `<a class="icon-btn" href="${esc(externalHref)}" target="_blank" rel="noopener" aria-label="在 Canvas 中打开" title="在 Canvas 中打开">${icon('external')}</a>` : ''}
+        ${href ? `<a class="icon-btn" href="${esc(href)}" target="_blank" rel="noopener" aria-label="在 Canvas 中打开" title="在 Canvas 中打开">${icon('external')}</a>` : ''}
         <button class="icon-btn panel-close" data-action="panel-close" type="button" aria-label="关闭" title="关闭 (Esc)">${icon('close')}</button>
       </span>
     </div>`;
   }
 
-  function panelStale(seq) {
-    return seq !== state.panelSeq;
+  /* ---------- 作业 ---------- */
+
+  const SUBMISSION_TYPES = {
+    online_upload: '上传文件', online_text_entry: '在线文本', online_url: '网址', online_quiz: '在线测验', discussion_topic: '讨论',
+    media_recording: '音视频', student_annotation: '在线批注', external_tool: '外部工具', on_paper: '纸质', none: '无需提交', not_graded: '不计分',
+  };
+
+  function assignmentDetail({ params: [courseId, id], use, peek }) {
+    const res = use(DATA.assignment(courseId, id));
+    peek(DATA.assignments(courseId));
+    // 完整内容没到之前，先用列表里的那一条垫着（少了评语和评分细则）
+    const a = res.data || cachedAssignment(courseId, id);
+    const href = canvasHref((a && a.html_url) || `/courses/${courseId}/assignments/${id}`);
+    if (!a) return { title: '作业', href, html: show(res, () => '', 'panel') };
+
+    const sub = a.submission || {};
+    const st = assignmentStatus(a);
+    const due = dueMeta(a.due_at, { done: st.done, neutral: st.closed });
+    const types = (a.submission_types || []).map((t) => SUBMISSION_TYPES[t] || t).join('、');
+    const attempts = [a.allowed_attempts > 0 ? `最多 ${a.allowed_attempts} 次` : '', sub.attempt > 0 && (a.allowed_attempts > 0 || sub.attempt > 1) ? `已交 ${sub.attempt} 次` : ''].filter(Boolean).join('，');
+    const fact = (ic, label, html, cls = '') => (html ? `<div><dt>${icon(ic)} ${label}</dt><dd class="${cls}">${html}</dd></div>` : '');
+    const when = (value) => (parseDate(value) ? `${esc(fmtDateTime(value))}<small>${esc(fmtRelative(value))}</small>` : '');
+
+    return {
+      title: a.name,
+      href,
+      html: `
+        ${staleNote(res)}
+        ${!res.data && res.error ? warnNote('partial', '没能取到最新内容，评语和评分细则可能看不到。') : ''}
+        <div class="chips">${chip(st.tone, st.label)}${sub.late ? chip('warn', '迟交') : ''}${chip('muted', pointsText(a.points_possible))}${a.group_category_id ? chip('muted', '小组作业') : ''}${a.peer_reviews ? chip('muted', '有互评') : ''}</div>
+        <h1 tabindex="-1">${esc(a.name)}</h1>
+        <dl class="facts">
+          ${fact('clock', '截止', when(a.due_at) || '无截止时间', due.tone === 'danger' ? 't-danger' : '')}
+          ${parseDate(a.unlock_at) > new Date() ? fact('clock', '开放', when(a.unlock_at)) : ''}
+          ${fact('clock', '关闭', when(a.lock_at))}
+          ${fact('pen', '提交方式', esc(types))}
+          ${fact('refresh', '提交次数', esc(attempts))}
+          ${fact('check', '已提交', sub.submitted_at ? esc(fmtDateTime(sub.submitted_at)) : '')}
+          ${fact('chart', '得分', st.missing ? '' : scoreHtml(a))}
+        </dl>
+        ${lockNote(a, '作业说明')}
+        ${rubricHtml(a)}
+        ${commentsHtml(sub)}
+        ${submittedHtml(sub, courseId)}
+        ${fileList(a.attachments)}
+        ${a.description || !a.locked_for_user ? richText(a.description, courseId, '老师没有写作业说明。') : ''}
+        <div class="panel-cta">
+          <a class="btn btn-primary btn-block" href="${esc(href)}" target="_blank" rel="noopener">在 Canvas 中${st.done ? '查看' : '提交 / 查看'} ${icon('external')}</a>
+          <p class="page-foot">Canvas Lite 只读：交作业、测验仍在 Canvas 完成。</p>
+        </div>`,
+    };
   }
 
-  function panelError(courseId, err, href) {
-    if (handleAuthError(err)) return;
-    panelBody.innerHTML = panelBar(courseId, href) + `<div class="panel-pad">${errorBox(err)}</div>`;
+  function scoreHtml(a) {
+    const sub = a.submission || {};
+    const label = gradeLabel(a);
+    if (sub.score == null) return esc(label);
+    const notes = [];
+    if (a.points_possible > 0) notes.push(`${((sub.score / a.points_possible) * 100).toFixed(0)}%`);
+    if (sub.points_deducted > 0) notes.push(`迟交扣了 ${formatScore(sub.points_deducted)} 分`);
+    if (sub.grade_matches_current_submission === false) notes.push('是上一次提交的分数，新交的还没评');
+    const score = a.points_possible > 0 || !label ? `<b>${esc(formatScore(sub.score))}</b> / ${esc(formatScore(a.points_possible))}` : '';
+    return [score, label ? `<b>${esc(label)}</b>` : '', notes.length ? `<small>${esc(notes.join(' · '))}</small>` : ''].filter(Boolean).join(' ');
   }
 
-  async function assignmentDetail({ params, seq }) {
-    const [courseId, assignmentId] = params;
-    const fallback = canvasHref(`/courses/${courseId}/assignments/${assignmentId}`);
-    // 优先用缓存里的完整版或列表项秒开，同时拉取最新详情（含评语与 rubric）
-    const list = peek(`assignments:${courseId}`);
-    const quick = peek(`assignment:${courseId}:${assignmentId}`)
-      || (Array.isArray(list) ? list.find((a) => String(a.id) === String(assignmentId)) : null);
-    if (quick) panelBody.innerHTML = assignmentHtml(quick, courseId);
-    const res = await settle(cached(`assignment:${courseId}:${assignmentId}`, 30000, () => API.assignment(courseId, assignmentId), true));
-    if (panelStale(seq)) return;
-    if (!res.ok) {
-      if (quick && !isAuthError(res.error)) return;
-      panelError(courseId, res.error, fallback);
-      return;
-    }
-    const top = panelBody.scrollTop;
-    panelBody.innerHTML = assignmentHtml(res.data, courseId);
-    panelBody.scrollTop = top;
+  /** 没开放、已关闭：说清楚为什么看不到，别让人以为老师没写 */
+  function lockNote(item, what) {
+    if (!item.locked_for_user) return '';
+    const opens = parseDate(item.unlock_at || (item.lock_info && item.lock_info.unlock_at));
+    const closed = parseDate(item.lock_at);
+    let text;
+    if (opens && opens > new Date()) text = `老师设置了 ${fmtDateTime(opens)} 才开放，在那之前看不到${what}。`;
+    else if (closed && closed < new Date()) text = `已经在 ${fmtDateTime(closed)} 关闭，不能再提交了。`;
+    else text = `这一项现在是锁定的。${toText(item.lock_explanation, 300)}`;
+    return `<div class="note" data-key="lock">${icon('alert')}<span>${esc(text)}</span></div>`;
   }
 
-  function rubricSectionHtml(a, sub) {
-    const criteria = Array.isArray(a && a.rubric) ? a.rubric : [];
-    const assessment = sub && sub.rubric_assessment && typeof sub.rubric_assessment === 'object' ? sub.rubric_assessment : null;
-    if (!criteria.length && (!assessment || !Object.keys(assessment).length)) return '';
+  function submittedHtml(sub, courseId) {
+    const link = sub.submission_type === 'online_url' ? linkHref(sub.url) : '';
+    const text = sub.submission_type === 'online_text_entry' && sub.body;
+    const files = fileList(sub.attachments);
+    if (!link && !text && !files) return '';
+    return `<section class="detail-section" data-key="mine">
+      <div class="detail-section-head"><h2>我交的内容</h2></div>
+      ${files}
+      ${link ? `<div class="card list"><a class="row" href="${esc(link)}" target="_blank" rel="noopener"><span class="row-ico">${icon('link')}</span><span class="row-main"><span class="row-title">${esc(link)}</span></span>${icon('external', 'row-arrow')}</a></div>` : ''}
+      ${text ? `<details class="card fold"><summary>展开看正文</summary>${richText(text, courseId, '')}</details>` : ''}
+    </section>`;
+  }
 
-    const seenIds = new Set();
+  const numberOrNull = (value) => (value != null && Number.isFinite(Number(value)) ? Number(value) : null);
+
+  function rubricHtml(a) {
+    const criteria = Array.isArray(a.rubric) ? a.rubric : [];
+    const assessment = (a.submission && a.submission.rubric_assessment) || {};
+    const settings = a.rubric_settings || {};
     const rows = criteria.map((c) => {
-      const id = String(c.id || '');
-      if (id) seenIds.add(id);
-      const item = assessment && id ? assessment[id] : null;
-      const rating = item && item.rating_id != null && Array.isArray(c.ratings)
-        ? c.ratings.find((r) => String(r.id) === String(item.rating_id))
-        : null;
-      const maxPoints = c.points != null && Number.isFinite(Number(c.points)) ? Number(c.points) : null;
-      const points = item && item.points != null && Number.isFinite(Number(item.points)) ? Number(item.points) : null;
+      const mark = assessment[c.id] || {};
+      const rating = (c.ratings || []).find((r) => mark.rating_id != null && String(r.id) === String(mark.rating_id));
       return {
         title: c.description || '评分项',
-        longDesc: c.long_description || '',
-        maxPoints,
-        points,
-        ratingLabel: rating && rating.description ? rating.description : '',
-        comment: item && item.comments ? String(item.comments).trim() : '',
+        about: toText(c.long_description),
+        max: numberOrNull(c.points),
+        points: numberOrNull(mark.points),
+        rating: (rating && rating.description) || '',
+        comment: String(mark.comments || '').trim(),
+        counts: !c.ignore_for_scoring,
       };
     });
-    if (assessment) {
-      for (const [key, item] of Object.entries(assessment)) {
-        if (seenIds.has(key) || !item || typeof item !== 'object') continue;
-        const points = item.points != null && Number.isFinite(Number(item.points)) ? Number(item.points) : null;
-        rows.push({
-          title: item.description || '评分项',
-          longDesc: '',
-          maxPoints: null,
-          points,
-          ratingLabel: '',
-          comment: item.comments ? String(item.comments).trim() : '',
-        });
-      }
-    }
+    // 老师临时加的、细则里没有的评分项
+    const known = new Set(criteria.map((c) => String(c.id)));
+    Object.entries(assessment).forEach(([id, mark]) => {
+      if (known.has(id) || !mark || typeof mark !== 'object') return;
+      rows.push({ title: mark.description || '评分项', about: '', max: null, points: numberOrNull(mark.points), rating: '', comment: String(mark.comments || '').trim(), counts: true });
+    });
     if (!rows.length) return '';
 
-    const assessed = rows.some((r) => r.points != null);
-    const totalMax = rows.reduce((s, r) => s + (r.maxPoints || 0), 0);
-    const totalGot = rows.reduce((s, r) => s + (r.points || 0), 0);
+    const assessed = rows.some((r) => r.points != null || r.rating || r.comment);
+    const scored = rows.some((r) => r.points != null);
+    const sum = (pick) => rows.reduce((total, r) => total + ((r.counts && pick(r)) || 0), 0);
+    const max = settings.hide_points ? 0 : sum((r) => r.max);
 
-    return `<section class="detail-section">
+    return `<section class="detail-section" data-key="rubric">
       <div class="detail-section-head">
         <h2>${assessed ? '评分细则' : '评分标准'}</h2>
-        ${assessed && totalMax > 0 ? `<span class="detail-section-meta"><b>${esc(formatScore(totalGot))}</b> / ${esc(formatScore(totalMax))} 分</span>`
-          : totalMax > 0 ? `<span class="detail-section-meta">共 ${esc(formatScore(totalMax))} 分</span>` : ''}
+        ${max > 0 ? `<span class="detail-section-meta">${scored ? `<b>${esc(formatScore(sum((r) => r.points)))}</b> / ${esc(formatScore(max))} 分` : `共 ${esc(formatScore(max))} 分`}</span>` : ''}
       </div>
       <div class="card list rubric-list">
         ${rows.map((r) => {
-          const pct = r.maxPoints > 0 && r.points != null ? Math.max(0, Math.min(100, (r.points / r.maxPoints) * 100)) : null;
+          let score = '';
+          if (settings.hide_points) score = '';
+          else if (r.points != null) score = `<b>${esc(formatScore(r.points))}</b>${r.max != null ? `<small> / ${esc(formatScore(r.max))}</small>` : ''}`;
+          else if (r.max != null) score = `<small>满分 ${esc(formatScore(r.max))}</small>`;
+          const about = assessed ? '' : r.about;
           return `<div class="rubric-row">
-            <div class="rubric-top">
-              <span class="rubric-title">${esc(r.title)}</span>
-              <span class="rubric-score">${r.points != null
-                ? `<b>${esc(formatScore(r.points))}</b>${r.maxPoints != null ? `<small> / ${esc(formatScore(r.maxPoints))}</small>` : ''}`
-                : (r.maxPoints != null ? `<small>满分 ${esc(formatScore(r.maxPoints))}</small>` : '')}</span>
-            </div>
-            ${pct != null ? `<span class="bar rubric-bar"><span style="width:${pct}%"></span></span>` : ''}
-            ${r.ratingLabel || r.comment || (!assessed && r.longDesc) ? `<div class="rubric-sub">
-              ${r.ratingLabel ? chip('muted', r.ratingLabel) : ''}
+            <div class="rubric-top"><span class="rubric-title">${esc(r.title)}</span><span class="rubric-score">${score}</span></div>
+            ${score && r.max > 0 && r.points != null ? `<span class="bar rubric-bar"><span style="width:${clampPct((r.points / r.max) * 100)}%"></span></span>` : ''}
+            ${r.rating || r.comment || about ? `<div class="rubric-sub">
+              ${r.rating ? chip('muted', r.rating) : ''}
               ${r.comment ? `<p class="rubric-comment">${esc(r.comment)}</p>` : ''}
-              ${!assessed && !r.comment && r.longDesc ? `<p class="rubric-desc">${esc(r.longDesc)}</p>` : ''}
+              ${about ? `<p class="rubric-desc">${esc(about)}</p>` : ''}
             </div>` : ''}
           </div>`;
         }).join('')}
@@ -2434,550 +2122,477 @@
     </section>`;
   }
 
-  function commentsSectionHtml(sub) {
-    const comments = Array.isArray(sub && sub.submission_comments)
-      ? sub.submission_comments.filter((c) => c && (String(c.comment || '').trim() || (Array.isArray(c.attachments) && c.attachments.length)))
-      : [];
+  function commentsHtml(sub) {
+    const me = store.peek('profile');
+    const comments = (sub.submission_comments || []).map((c) => {
+      const media = c.media_comment && linkHref(c.media_comment.url);
+      return {
+        id: c.id,
+        author: c.author_name || (c.author && c.author.display_name) || '老师',
+        mine: !!me && c.author_id != null && String(c.author_id) === String(me.id),
+        at: fmtDateTime(c.created_at),
+        // 录音、录像评语的文字部分只是一句固定的英文，换成能点的链接
+        text: media ? '' : String(c.comment || '').trim(),
+        files: [
+          ...(media ? [{ name: `${c.media_comment.media_type === 'video' ? '录像' : '录音'}评语`, href: media }] : []),
+          ...(c.attachments || []).map((f) => ({ name: f.display_name || f.filename || '附件', href: linkHref(f.url) })),
+        ],
+      };
+    }).filter((c) => c.text || c.files.length);
     if (!comments.length) return '';
 
-    return `<section class="detail-section">
+    return `<section class="detail-section" data-key="comments">
       <div class="detail-section-head">
-        <h2>老师评语</h2>
+        <h2>${comments.some((c) => c.mine) ? '评语与留言' : '老师评语'}</h2>
         <span class="detail-section-meta">${comments.length} 条</span>
       </div>
       <div class="card list comment-list">
-        ${comments.map((c) => {
-          const author = c.author_name || (c.author && (c.author.display_name || c.author.short_name)) || '老师';
-          const at = c.created_at ? fmtDateTime(c.created_at) : '';
-          const body = String(c.comment || '').trim();
-          const atts = Array.isArray(c.attachments) ? c.attachments : [];
-          return `<div class="comment-item">
-            <div class="comment-head">
-              <b class="comment-author">${esc(author)}</b>
-              ${at ? `<span class="comment-time">${esc(at)}</span>` : ''}
-            </div>
-            ${body ? `<p class="comment-body">${esc(body)}</p>` : ''}
-            ${atts.length ? `<div class="comment-atts">${atts.map((f) => `<a class="comment-att" href="${esc(f.url || '#')}" target="_blank" rel="noopener">
-              ${icon('file')}<span>${esc(f.filename || f.display_name || '附件')}</span>${icon('download')}</a>`).join('')}</div>` : ''}
-          </div>`;
-        }).join('')}
+        ${comments.map((c) => `<div class="comment-item">
+          <div class="comment-head">
+            <b class="comment-author">${esc(c.author)}${c.mine ? '（我）' : ''}</b>
+            ${c.at ? `<span class="comment-time">${esc(c.at)}</span>` : ''}
+          </div>
+          ${c.text ? `<p class="comment-body">${esc(c.text)}</p>` : ''}
+          ${c.files.length ? `<div class="comment-atts">${c.files.map((f) => (f.href
+            ? `<a class="comment-att" href="${esc(f.href)}" target="_blank" rel="noopener">${icon('file')}<span>${esc(f.name)}</span>${icon('download')}</a>`
+            : `<span class="comment-att">${icon('file')}<span>${esc(f.name)}</span></span>`)).join('')}</div>` : ''}
+        </div>`).join('')}
       </div>
     </section>`;
   }
 
-  function assignmentHtml(a, courseId) {
-    const st = submissionState(a.submission);
-    const due = dueMeta(a.due_at, st.done);
-    const href = canvasHref(a.html_url || `/courses/${courseId}/assignments/${a.id}`);
-    const sub = a.submission || {};
-    const attachments = a.attachments || [];
-    const pct = sub.score != null && a.points_possible > 0 ? (sub.score / a.points_possible) * 100 : null;
-    const types = (a.submission_types || []).map((t) => ({
-      online_upload: '上传文件', online_text_entry: '在线文本', online_url: '网址', online_quiz: '在线测验',
-      discussion_topic: '讨论', media_recording: '音视频', external_tool: '外部工具', on_paper: '纸质', none: '无需提交',
-    }[t] || t)).join('、');
+  /* ---------- 页面、课程主页、公告 ---------- */
 
-    return panelBar(courseId, href) + `
-      <article class="panel-pad detail">
-        <div class="chips">${chip(st.tone, st.label)}${sub.late ? chip('warn', '迟交') : ''}${chip('muted', pointsText(a.points_possible))}</div>
-        <h1 tabindex="-1">${esc(a.name)}</h1>
-        <dl class="facts">
-          <div><dt>${icon('clock')} 截止</dt><dd class="${due.tone === 'danger' ? 't-danger' : ''}">${due.date ? esc(due.full) : '无截止时间'}${due.date ? `<small>${esc(fmtRelative(due.date))}</small>` : ''}</dd></div>
-          ${a.lock_at ? `<div><dt>${icon('clock')} 关闭</dt><dd>${esc(fmtDateTime(a.lock_at))}</dd></div>` : ''}
-          ${types ? `<div><dt>${icon('pen')} 提交方式</dt><dd>${esc(types)}</dd></div>` : ''}
-          ${sub.submitted_at ? `<div><dt>${icon('check')} 已提交</dt><dd>${esc(fmtDateTime(sub.submitted_at))}</dd></div>` : ''}
-          ${sub.score != null ? `<div><dt>${icon('chart')} 得分</dt><dd><b>${esc(formatScore(sub.score))}</b> / ${esc(formatScore(a.points_possible))}${pct != null ? ` <small>${pct.toFixed(0)}%</small>` : ''}</dd></div>` : ''}
-        </dl>
-        ${rubricSectionHtml(a, sub)}
-        ${commentsSectionHtml(sub)}
-        ${attachments.length ? `<div class="card list attach-list">
-          ${attachments.map((f) => `<a class="row" href="${esc(f.url)}" target="_blank" rel="noopener">
-            <span class="row-ico">${icon('file')}</span>
-            <span class="row-main"><span class="row-title">${esc(f.filename || f.display_name || '附件')}</span><span class="row-meta"><span>${esc(formatFileMeta(f))}</span></span></span>
-            ${icon('download', 'row-arrow')}</a>`).join('')}
-        </div>` : ''}
-        <div class="rich-text detail-desc">${a.description ? sanitizeHtml(a.description) : '<p class="muted">老师没有写作业说明。</p>'}</div>
-        <div class="panel-cta">
-          <a class="btn btn-primary btn-block" href="${esc(href)}" target="_blank" rel="noopener">在 Canvas 中提交 / 查看 ${icon('external')}</a>
-          <p class="page-foot">Canvas Lite 只读：交作业、测验仍在 Canvas 完成。</p>
-        </div>
-      </article>`;
-  }
+  const updatedAt = (page) => (page.updated_at ? `<p class="detail-meta">${icon('clock')} 更新于 ${esc(fmtDateTime(page.updated_at))}</p>` : '');
 
-  async function pageDetail({ params, seq }) {
-    const courseId = params[0];
-    let slug = params[1] || '';
-    try { slug = decodeURIComponent(slug); } catch (e) { /* 保持原样 */ }
-    const fallback = canvasHref(`/courses/${courseId}/pages/${slug}`);
-    const res = await settle(cached(`page:${courseId}:${slug}`, 300000, () => API.page(courseId, slug)));
-    if (panelStale(seq)) return;
-    if (!res.ok) return void panelError(courseId, res.error, fallback);
-    const page = res.data || {};
-    panelBody.innerHTML = panelBar(courseId, canvasHref(page.html_url || fallback)) + `
-      <article class="panel-pad detail">
+  function pageDetail({ params: [courseId, slug], use }) {
+    const res = use(DATA.page(courseId, slug));
+    const p = res.data || {};
+    return {
+      title: p.title || '课程页面',
+      href: canvasHref(p.html_url || `/courses/${courseId}/pages/${encodeURIComponent(slug)}`),
+      html: staleNote(res) + show(res, () => `
         <p class="eyebrow">${icon('page')} 课程页面</p>
-        <h1 tabindex="-1">${esc(page.title || '课程页面')}</h1>
-        ${page.updated_at ? `<p class="detail-meta">${icon('clock')} 更新于 ${esc(fmtDateTime(page.updated_at))}</p>` : ''}
-        <div class="rich-text detail-desc">${page.body ? sanitizeHtml(page.body) : '<p class="muted">这一页还没有内容。</p>'}</div>
-      </article>`;
+        <h1 tabindex="-1">${esc(p.title || '课程页面')}</h1>
+        ${updatedAt(p)}
+        ${lockNote(p, '内容')}
+        ${p.body || !p.locked_for_user ? richText(p.body, courseId, '这一页还没有内容。') : ''}`, 'panel'),
+    };
   }
 
-  async function frontDetail({ params, seq }) {
-    const courseId = params[0];
-    const res = await settle(cached(`front:${courseId}`, 300000, () => API.frontPage(courseId)));
-    if (panelStale(seq)) return;
+  function frontDetail({ params: [courseId], use }) {
+    const res = use(DATA.front(courseId));
+    const course = findCourse(courseId);
+    const name = course ? splitCourseTitle(course).name : '课程主页';
     const href = canvasHref(`/courses/${courseId}`);
-    if (!res.ok && isAuthError(res.error)) return void handleAuthError(res.error);
-    const page = res.ok ? res.data || {} : {};
-    panelBody.innerHTML = panelBar(courseId, href) + `
-      <article class="panel-pad detail">
+    const none = `<p class="eyebrow">${icon('home')} 课程主页</p><h1 tabindex="-1">${esc(name)}</h1>
+      ${emptyState('home', '这门课没有主页内容', '老师可能把内容放在模块里', `<a class="btn" href="${tabHref(courseId, 'modules')}">去看模块</a>`)}`;
+    // 没设主页时 Canvas 回 404；断网、限流是另一回事，要照实说
+    if (res.data === undefined && res.error && res.error.kind === 'notfound') return { title: '课程主页', href, html: none };
+    return {
+      title: (res.data && res.data.title) || '课程主页',
+      href,
+      html: staleNote(res) + show(res, (p) => (p.body ? `
         <p class="eyebrow">${icon('home')} 课程主页</p>
-        <h1 tabindex="-1">${esc(page.title || (findCourse(courseId) ? splitCourseTitle(findCourse(courseId)).name : '课程主页'))}</h1>
-        ${page.body
-          ? `${page.updated_at ? `<p class="detail-meta">${icon('clock')} 更新于 ${esc(fmtDateTime(page.updated_at))}</p>` : ''}<div class="rich-text detail-desc">${sanitizeHtml(page.body)}</div>`
-          : emptyState('home', '这门课没有主页内容', '老师可能把内容放在模块里', `<a class="btn" href="#/course/${esc(courseId)}?tab=modules">去看模块</a>`)}
-      </article>`;
+        <h1 tabindex="-1">${esc(p.title || name)}</h1>
+        ${updatedAt(p)}
+        ${richText(p.body, courseId, '')}` : none), 'panel'),
+    };
   }
 
-  async function announcementDetail({ params, seq }) {
-    const [courseId, topicId] = params;
-    const fallback = canvasHref(`/courses/${courseId}/discussion_topics/${topicId}`);
-    const fromList = [...(peek('feed') || []), ...(peek(`announcements:${courseId}`) || [])]
-      .find((a) => String(a.id) === String(topicId));
-    let data = fromList;
-    if (!data) {
-      const res = await settle(cached(`ann:${courseId}:${topicId}`, 300000, () => API.announcement(courseId, topicId)));
-      if (panelStale(seq)) return;
-      if (!res.ok) return void panelError(courseId, res.error, fallback);
-      data = res.data;
-    }
-    const a = normalizeAnnouncement(data || {}, courseId);
-    markSeen([topicId]);
-    updateChrome();
-    $$(`#app a[href^="#/course/${courseId}/ann/${topicId}"] .mini-dot`).forEach((el) => el.classList.remove('unread'));
-    const unreadNow = badges().feed;
-    const feedSub = $('#feed-sub');
-    if (feedSub) feedSub.innerHTML = unreadNow ? `最近 45 天 · <b class="t-accent">${unreadNow} 条未读</b>` : '最近 45 天 · 全部已读';
-    const feedReadBtn = $('.feed-read-btn');
-    if (feedReadBtn && !unreadNow) feedReadBtn.remove();
-    const homeUnreadStat = $('.stat[href="#/feed"]');
-    if (homeUnreadStat) {
-      const bEl = homeUnreadStat.querySelector('b');
-      if (bEl) bEl.textContent = String(unreadNow);
-      homeUnreadStat.classList.toggle('is-zero', !unreadNow);
-    }
-    panelBody.innerHTML = panelBar(courseId, canvasHref(a.htmlUrl || fallback)) + `
-      <article class="panel-pad detail">
-        <p class="eyebrow">${icon('megaphone')} 公告</p>
+  function announcementDetail({ params: [courseId, id], use, peek }) {
+    const listed = [...(peek(DATA.announcements(courseId)) || []), ...(peek(DATA.feed) || [])].find((a) => String(a.id) === id);
+    const res = listed ? { data: listed } : use(DATA.topic(courseId, id));
+    const a = normalizeAnnouncement(res.data || {}, courseId);
+    // 模块里的讨论也从这里打开，和公告是同一种东西，只是能回复
+    const discussion = !!res.data && res.data.is_announcement === false;
+    const kind = discussion ? '讨论' : '公告';
+    const replies = discussion && Number(res.data.discussion_subentry_count);
+    const href = canvasHref(a.htmlUrl || `/courses/${courseId}/discussion_topics/${id}`);
+    return {
+      title: res.data ? a.title : kind,
+      href,
+      html: staleNote(res) + show(res, (raw) => `
+        <p class="eyebrow">${icon(discussion ? 'chat' : 'megaphone')} ${kind}</p>
         <h1 tabindex="-1">${esc(a.title)}</h1>
         <p class="detail-meta">${a.author ? `${icon('user')} ${esc(a.author)} · ` : ''}${esc(fmtDateTime(a.postedAt))}</p>
-        <div class="rich-text detail-desc">${a.message ? sanitizeHtml(a.message) : '<p class="muted">没有正文。</p>'}</div>
-      </article>`;
+        ${lockNote(raw, '内容')}
+        ${a.message || !raw.locked_for_user ? richText(a.message, courseId, '没有正文。') : ''}
+        ${fileList(raw.attachments)}
+        ${discussion ? `<div class="panel-cta"><a class="btn btn-primary btn-block" href="${esc(href)}" target="_blank" rel="noopener">${replies ? `在 Canvas 中看 ${replies} 条回复` : '在 Canvas 中参与讨论'} ${icon('external')}</a></div>` : ''}`, 'panel'),
+    };
   }
 
-  /* ============================ 搜索面板 ============================ */
+  /* ============================ 弹层：搜索、切换课程 ============================ */
 
-  let paletteState = { items: [], index: 0 };
+  /** 弹层盖住页面时，底下的内容不该再被 Tab 键和读屏软件碰到 */
+  function updateInert() {
+    const covered = !palette.hidden || !sheet.hidden;
+    const modal = detail.open && !dockQuery.matches;
+    shell.inert = covered || modal;
+    tabbar.inert = covered || modal;
+    panel.inert = covered;
+    panel.setAttribute('aria-modal', String(modal));
+  }
 
-  function searchIndex() {
+  let focusBefore = null;
+
+  function openOverlay(el, html) {
+    closeOverlays();
+    focusBefore = document.activeElement;
+    el.innerHTML = html;
+    el.hidden = false;
+    updateInert();
+    requestAnimationFrame(() => el.classList.add('open'));
+  }
+
+  function closeOverlays() {
+    if (palette.hidden && sheet.hidden) return;
+    [palette, sheet].forEach((el) => {
+      el.classList.remove('open');
+      el.hidden = true;
+      el.innerHTML = '';
+    });
+    updateInert();
+    if (focusBefore && focusBefore.isConnected) focusBefore.focus({ preventScroll: true });
+    focusBefore = null;
+  }
+
+  /* ---------- 搜索 ---------- */
+
+  let hits = { word: '', items: [], index: 0 };
+  let searchMemo = { stamp: -1, items: [] };
+
+  /** 能搜的全部内容。数据没变就不重新整理，打字才不会卡 */
+  function searchItems() {
+    if (searchMemo.stamp === dataVersion) return searchMemo.items;
     const out = [];
-    const courses = state.courses || [];
-    NAV.forEach(([, label, ic, href]) => out.push({ group: '跳转', title: label, sub: '', icon: ic, href }));
-    out.push({ group: '跳转', title: '设置', sub: '外观、缓存、退出登录', icon: 'settings', href: '#/me' });
-    courses.forEach((c) => out.push({ group: '课程', title: splitCourseTitle(c).name, sub: courseCode(c), icon: 'book', href: `#/course/${c.id}`, color: courseColor(c), keywords: c.name }));
     const seen = new Set();
-    courses.forEach((c) => {
-      (peek(`assignments:${c.id}`) || []).forEach((a) => {
-        seen.add(`${c.id}:${a.id}`);
-        const due = dueMeta(a.due_at, submissionState(a.submission).done);
-        out.push({ group: '作业', title: a.name, sub: `${courseCode(c)} · ${due.label}`, icon: 'pen', href: `#/course/${c.id}/a/${a.id}`, color: courseColor(c) });
-      });
-      (peek(`modules:${c.id}`) || []).forEach((m) => (m.items || []).forEach((item) => {
+    const now = Date.now();
+    const add = (item) => {
+      const key = item.href || item.outside || `file:${item.file}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const text = `${item.title} ${item.sub || ''} ${item.keywords || ''}`.toLowerCase();
+      out.push({ rank: 0, ...item, key, text, dense: text.replace(/\s+/g, '') });
+    };
+    const inCourse = (id, rest) => {
+      const course = findCourse(id);
+      return [course && courseCode(course), rest].filter(Boolean).join(' · ');
+    };
+    const addAssignment = (courseId, id, title, dueAt, due) => {
+      const at = parseDate(dueAt);
+      // 同样匹配时：快截止的在前，过去的按远近往后排
+      const rank = !at ? 3e13 : at >= now ? at - now : 1e13 + (now - at);
+      add({ group: '作业', title, sub: inCourse(courseId, due.label), icon: 'pen', href: `#/course/${courseId}/a/${id}`, color: colorOf(courseId), rank });
+    };
+    const addAnnouncement = (a) => add({
+      group: '公告', title: a.title, sub: inCourse(a.courseId, fmtRelative(a.postedAt)), icon: 'megaphone', href: `#/course/${a.courseId}/ann/${a.id}`,
+      color: colorOf(a.courseId), rank: now - (parseDate(a.postedAt) || 0),
+    });
+
+    NAV.forEach(([, label, ic, href]) => add({ group: '跳转', title: label, icon: ic, href }));
+    add({ group: '跳转', title: '设置', sub: '外观、缓存、退出登录', icon: 'settings', href: '#/me' });
+    courses().forEach((c) => add({ group: '课程', title: splitCourseTitle(c).name, sub: courseCode(c), icon: 'book', href: `#/course/${c.id}`, color: colorOf(c.id), keywords: c.name }));
+    courses().forEach((c) => {
+      peekList(DATA.assignments(c.id)).forEach((a) => addAssignment(c.id, a.id, a.name, a.due_at, dueMeta(a.due_at, { done: submissionState(a.submission).done })));
+      peekList(DATA.announcements(c.id)).forEach((a) => addAnnouncement(normalizeAnnouncement(a, c.id)));
+      peekList(DATA.modules(c.id)).forEach((m) => ((m && m.items) || []).forEach((item) => {
         const type = String(item.type || '').toLowerCase();
-        const slug = extractPageSlug(item);
-        if (type === 'page' && slug) out.push({ group: '资料', title: item.title, sub: `${courseCode(c)} · ${m.name}`, icon: 'page', href: `#/course/${c.id}/page/${encodeURIComponent(slug)}?from=modules`, color: courseColor(c) });
-        else if (type === 'file' && item.content_id) out.push({ group: '资料', title: item.title, sub: `${courseCode(c)} · ${m.name}`, icon: 'file', file: item.content_id, fileHref: item.html_url, color: courseColor(c) });
+        if (!item.title || type === 'subheader' || type === 'assignment') return;
+        const target = moduleTarget(item, c);
+        const outside = linkHref(type === 'externalurl' ? item.external_url || item.html_url : item.html_url);
+        if (!target && !outside) return;
+        add({
+          group: '资料', title: item.title, sub: inCourse(c.id, m.name), icon: (MODULE_TYPES[type] || ['', 'link'])[1], color: colorOf(c.id),
+          file: target && target.file, href: target && target.route, outside,
+        });
       }));
-      (peek(`announcements:${c.id}`) || []).forEach((a) => {
-        seen.add(`ann:${a.id}`);
-        out.push({ group: '公告', title: a.title, sub: `${courseCode(c)} · ${fmtRelative(a.posted_at)}`, icon: 'megaphone', href: `#/course/${c.id}/ann/${a.id}`, color: courseColor(c) });
-      });
     });
-    (agendaFromCache() || []).forEach((i) => {
-      if (!i.href || seen.has(`${i.courseId}:${i.assignmentId}`)) return;
-      const c = findCourse(i.courseId);
-      out.push({ group: '作业', title: i.title, sub: `${c ? courseCode(c) + ' · ' : ''}${i.due.label}`, icon: 'pen', href: i.href, color: colorById(i.courseId) });
-    });
-    (feedFromCache() || []).forEach((a) => {
-      if (seen.has(`ann:${a.id}`)) return;
-      const c = findCourse(a.courseId);
-      out.push({ group: '公告', title: a.title, sub: `${c ? courseCode(c) + ' · ' : ''}${fmtRelative(a.postedAt)}`, icon: 'megaphone', href: `#/course/${a.courseId}/ann/${a.id}`, color: colorById(a.courseId) });
-    });
+    (agendaNow() || []).forEach((i) => { if (i.href) addAssignment(i.courseId, i.assignmentId, i.title, i.dueAt, i.due); });
+    feedItems().forEach(addAnnouncement);
+    searchMemo = { stamp: dataVersion, items: out };
     return out;
+  }
+
+  const GROUP_WEIGHT = { 跳转: 0, 课程: 0.1, 作业: 0.2, 公告: 0.3, 资料: 0.4 };
+
+  function searchFor(word) {
+    const items = searchItems();
+    if (!word) return items.filter((x) => x.group === '跳转' || x.group === '课程');
+    const terms = word.split(/\s+/);
+    return items
+      .filter((x) => terms.every((t) => x.text.includes(t) || x.dense.includes(t)))
+      .map((x) => {
+        const title = String(x.title).toLowerCase();
+        return { x, score: (title.startsWith(word) ? 0 : title.includes(word) ? 1 : 2) + GROUP_WEIGHT[x.group] };
+      })
+      .sort((a, b) => a.score - b.score || a.x.rank - b.x.rank)
+      .slice(0, 40)
+      .map((r) => r.x);
   }
 
   function openPalette() {
     if (!API.isConfigured()) return;
-    closeSheet();
-    palette.hidden = false;
-    palette.innerHTML = `
-      <div class="palette-scrim" data-action="palette-close"></div>
+    hits = { word: '', items: [], index: 0 };
+    openOverlay(palette, `
+      <div class="palette-scrim" data-action="overlay-close"></div>
       <div class="palette-box" role="dialog" aria-modal="true" aria-label="搜索">
         <label class="palette-input">${icon('search')}
-          <input id="palette-input" type="search" placeholder="搜索课程、作业、公告、资料…" autocomplete="off" spellcheck="false" aria-controls="palette-results">
-          <button class="icon-btn" data-action="palette-close" type="button" aria-label="关闭">${icon('close')}</button>
+          <input id="palette-input" type="search" role="combobox" aria-expanded="true" aria-controls="palette-results" aria-autocomplete="list" aria-label="搜索课程、作业、公告、资料"
+            placeholder="搜索课程、作业、公告、资料…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+          <button class="icon-btn" data-action="overlay-close" type="button" aria-label="关闭">${icon('close')}</button>
         </label>
-        <div class="palette-results" id="palette-results" role="listbox"></div>
-        <p class="palette-foot">只搜索已经加载过的数据 · <kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开</p>
-      </div>`;
-    requestAnimationFrame(() => palette.classList.add('open'));
-    const input = $('#palette-input');
-    const index = searchIndex();
-    const run = () => {
-      const q = input.value.trim().toLowerCase();
-      let items;
-      if (!q) {
-        items = index.filter((x) => x.group === '跳转' || x.group === '课程');
-      } else {
-        const terms = q.split(/\s+/);
-        items = index
-          .map((x) => {
-            const hay = `${x.title} ${x.sub} ${x.keywords || ''}`.toLowerCase();
-            if (!terms.every((t) => hay.includes(t))) return null;
-            const t = String(x.title).toLowerCase();
-            const score = (t.startsWith(q) ? 0 : t.includes(q) ? 1 : 2) + ({ 跳转: 0, 课程: 0.1, 作业: 0.2, 公告: 0.3, 资料: 0.4 }[x.group] || 0);
-            return { x, score };
-          })
-          .filter(Boolean)
-          .sort((a, b) => a.score - b.score)
-          .slice(0, 40)
-          .map((r) => r.x);
-      }
-      paletteState = { items, index: 0 };
-      paintPalette(q);
-    };
-    input.addEventListener('input', run);
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const n = paletteState.items.length;
-        if (!n) return;
-        paletteState.index = (paletteState.index + (event.key === 'ArrowDown' ? 1 : -1) + n) % n;
-        paintPalette(input.value.trim());
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        choosePalette(paletteState.index);
-      }
-    });
-    run();
-    input.focus();
+        <div class="palette-results" id="palette-results" role="listbox" aria-label="搜索结果"></div>
+        <p class="palette-foot" id="palette-foot"></p>
+      </div>`);
+    // 还没看过的课，趁现在把作业和模块取回来，不然搜不到
+    if (navigator.onLine !== false && !API.isRateLow()) {
+      courses().forEach((c) => [DATA.modules(c.id), DATA.assignments(c.id)].forEach((source) => store.use(source)));
+    }
+    runSearch();
+    $('#palette-input').focus();
   }
 
-  function paintPalette(q) {
-    const box = $('#palette-results');
-    if (!box) return;
-    const { items, index } = paletteState;
-    if (!items.length) {
-      box.innerHTML = `<p class="empty-inline">没有找到「${esc(q)}」。打开过的课程数据才能被搜到。</p>`;
-      return;
-    }
+  function runSearch() {
+    const input = $('#palette-input');
+    if (!input) return;
+    const word = input.value.trim().toLowerCase();
+    // 数据补进来重算结果时，选中的还是原来那一项
+    const chosen = word === hits.word && hits.items[hits.index];
+    const items = searchFor(word);
+    hits = { word, items, index: Math.max(0, chosen ? items.findIndex((x) => x.key === chosen.key) : 0) };
+    paintHits();
+  }
+
+  function paintHits() {
+    const { items, index, word } = hits;
+    const loading = courses().some((c) => [DATA.assignments(c.id), DATA.modules(c.id)].some((source) => store.status(source.key).loading));
     let group = '';
-    box.innerHTML = items.map((x, i) => {
-      const head = x.group !== group ? `<p class="pr-group">${esc((group = x.group))}</p>` : '';
-      return `${head}<button class="pr-item ${i === index ? 'on' : ''}" role="option" aria-selected="${i === index}" data-action="palette-pick" data-index="${i}" type="button" ${x.color ? `style="--c:${x.color}"` : ''}>
+    patch($('#palette-results'), items.length ? items.map((x, i) => {
+      const head = x.group !== group ? `<p class="pr-group" role="presentation">${esc((group = x.group))}</p>` : '';
+      return `${head}<button class="pr-item ${i === index ? 'on' : ''}" id="pr-${i}" role="option" aria-selected="${i === index}" tabindex="-1" data-action="palette-pick" data-index="${i}" type="button" ${x.color ? `style="--c:${x.color}"` : ''}>
         <span class="pr-ico ${x.color ? 'tinted' : ''}">${icon(x.icon)}</span>
         <span class="row-main"><span class="row-title">${esc(x.title)}</span>${x.sub ? `<span class="row-meta"><span>${esc(x.sub)}</span></span>` : ''}</span>
+        ${x.file ? icon('download', 'row-arrow') : x.href ? '' : icon('external', 'row-arrow')}
       </button>`;
-    }).join('');
-    const on = box.querySelector('.pr-item.on');
-    if (on) on.scrollIntoView({ block: 'nearest' });
+    }).join('') : `<p class="empty-inline">${loading ? '正在找…' : `没有找到「${esc(word)}」`}</p>`);
+    patch($('#palette-foot'), loading ? '有的课程还在加载，结果会自动补上' : '搜索范围：课程、作业、公告、模块里的资料 · <kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开');
+    const input = $('#palette-input');
+    if (items.length) input.setAttribute('aria-activedescendant', `pr-${index}`);
+    else input.removeAttribute('aria-activedescendant');
   }
 
-  function choosePalette(i) {
-    const x = paletteState.items[i];
+  function moveHit(step) {
+    const n = hits.items.length;
+    if (!n) return;
+    hits.index = (hits.index + step + n) % n;
+    paintHits();
+    $(`#pr-${hits.index}`).scrollIntoView({ block: 'nearest' });
+  }
+
+  function chooseHit(i) {
+    const x = hits.items[i];
     if (!x) return;
-    closePalette();
-    if (x.file) downloadCanvasFile(x.file, x.title, x.fileHref ? canvasHref(x.fileHref) : '');
+    closeOverlays();
+    if (x.file) downloadCanvasFile(x.file, x.title, x.outside);
     else if (x.href) go(x.href);
+    else window.open(x.outside, '_blank', 'noopener');
   }
 
-  function closePalette() {
-    if (palette.hidden) return;
-    palette.classList.remove('open');
-    palette.hidden = true;
-    palette.innerHTML = '';
-  }
-
-  /* ============================ 底部弹层：切换课程 ============================ */
+  /* ---------- 切换课程 ---------- */
 
   function openCourseSheet() {
-    const courses = state.courses || [];
-    const current = state.baseCourse;
-    const tab = current ? courseTab(parseHash(state.baseHash).query) : 'overview';
-    sheet.hidden = false;
-    sheet.innerHTML = `
-      <div class="sheet-scrim" data-action="sheet-close"></div>
+    const tab = base.courseId ? courseTab(base.query) : 'overview';
+    openOverlay(sheet, `
+      <div class="sheet-scrim" data-action="overlay-close"></div>
       <div class="sheet-box" role="dialog" aria-modal="true" aria-label="切换课程">
         <div class="sheet-grip"></div>
-        <div class="sheet-head"><h2>切换课程</h2><button class="icon-btn" data-action="sheet-close" type="button" aria-label="关闭">${icon('close')}</button></div>
+        <div class="sheet-head"><h2>切换课程</h2><button class="icon-btn" data-action="overlay-close" type="button" aria-label="关闭">${icon('close')}</button></div>
         <div class="sheet-list" id="sheet-courses">
-          ${courses.map((c) => `<a class="row" data-course="${esc(c.id)}" href="#/course/${esc(c.id)}${tab === 'overview' ? '' : '?tab=' + tab}" ${String(c.id) === current ? 'aria-current="true"' : ''}>
-            <span class="dot" style="--c:${courseColor(c)}"></span>
-            <span class="row-main"><span class="row-title">${esc(splitCourseTitle(c).name)}</span><span class="row-meta"><span>${esc(courseCode(c))}</span></span></span>
-            ${String(c.id) === current ? icon('tick', 'row-arrow') : ''}
-          </a>`).join('')}
+          ${courses().map((c) => {
+            const current = String(c.id) === base.courseId;
+            return `<a class="row" data-course="${esc(c.id)}" href="${tabHref(c.id, tab)}" ${current ? 'aria-current="true"' : ''}>
+              <span class="dot" style="--c:${colorOf(c.id)}"></span>
+              <span class="row-main"><span class="row-title">${esc(splitCourseTitle(c).name)}</span><span class="row-meta"><span>${esc(courseCode(c))}</span></span></span>
+              ${current ? icon('tick', 'row-arrow') : ''}
+            </a>`;
+          }).join('')}
         </div>
-      </div>`;
-    requestAnimationFrame(() => sheet.classList.add('open'));
-    const currentLink = sheet.querySelector('[aria-current="true"]') || sheet.querySelector('a');
-    if (currentLink) currentLink.focus();
-  }
-
-  function closeSheet() {
-    if (sheet.hidden) return;
-    sheet.classList.remove('open');
-    sheet.hidden = true;
-    sheet.innerHTML = '';
-  }
-
-  function closeOverlays() {
-    closePalette();
-    closeSheet();
+      </div>`);
+    const first = $('[aria-current="true"]', sheet) || $('a', sheet);
+    if (first) first.focus();
   }
 
   /* ============================ 全局事件 ============================ */
 
   function panelBack() {
-    const prev = history.state && history.state.canvasLiteFrom;
-    if (prev) history.back();
-    else go(state.baseHash || '#/home', { replace: true });
+    if (history.state && history.state.canvasLiteFrom) history.back();
+    else go(base.hash || '#/home', { replace: true });
   }
 
   function panelClose() {
-    const prev = history.state && history.state.canvasLiteFrom;
-    if (prev && prev === state.baseHash) history.back();
-    else go(state.baseHash || '#/home');
+    if (history.state && history.state.canvasLiteFrom === base.hash) history.back();
+    else go(base.hash || '#/home');
   }
 
-  document.addEventListener('click', async (event) => {
-    const target = event.target.closest('[data-action]');
-    if (!target) return;
-    const action = target.dataset.action;
+  function setTheme(theme) {
+    API.setConfig({ theme });
+    applyTheme();
+    if (API.isConfigured()) paintBase();
+  }
 
-    switch (action) {
-      case 'back': {
-        if (event.metaKey || event.ctrlKey) return;
-        event.preventDefault();
-        const prev = history.state && history.state.canvasLiteFrom;
-        if (prev && !isDetailHash(prev)) history.back();
-        else go(target.dataset.fallback || '#/home', { replace: true });
-        return;
-      }
-      case 'panel-back':
-        event.preventDefault();
-        panelBack();
-        return;
-      case 'panel-close':
-        event.preventDefault();
-        panelClose();
-        return;
-      case 'retry':
-      case 'refresh':
-        event.preventDefault();
-        if (panel.contains(target)) {
-          render();
-          return;
-        }
-        state.needRefresh = true;
-        if (action === 'refresh') toast('正在刷新…');
-        state.keepScroll = action === 'refresh';
-        renderBase(state.baseHash || '#/home');
-        return;
-      case 'scroll-to': {
-        const id = (target.getAttribute('href') || '').replace(/^#/, '');
-        const el = id && document.getElementById(id);
-        event.preventDefault();
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        else toast('这一天没有要交的');
-        return;
-      }
-      case 'search':
-        event.preventDefault();
-        openPalette();
-        return;
-      case 'palette-close':
-        event.preventDefault();
-        closePalette();
-        return;
-      case 'palette-pick':
-        event.preventDefault();
-        choosePalette(Number(target.dataset.index));
-        return;
-      case 'switch-course':
-        event.preventDefault();
-        openCourseSheet();
-        return;
-      case 'sheet-close':
-        event.preventDefault();
-        closeSheet();
-        return;
-      case 'toggle-token': {
-        event.preventDefault();
-        const input = $('#f-token');
-        if (!input) return;
-        input.type = input.type === 'password' ? 'text' : 'password';
-        input.focus();
-        return;
-      }
-      case 'theme':
-        event.preventDefault();
-        API.setConfig({ theme: target.dataset.value });
-        applyTheme();
-        $$('.seg-btn').forEach((btn) => btn.classList.toggle('on', btn.dataset.value === target.dataset.value));
-        updateChrome();
-        return;
-      case 'cycle-theme': {
-        event.preventDefault();
-        const order = ['auto', 'light', 'dark'];
-        const next = order[(order.indexOf(config.theme || 'auto') + 1) % order.length];
-        API.setConfig({ theme: next });
-        applyTheme();
-        updateChrome();
-        toast({ auto: '外观：跟随系统', light: '外观：浅色', dark: '外观：深色' }[next]);
-        return;
-      }
-      case 'copy-ics': {
-        event.preventDefault();
-        const feed = calendarFeedUrl(state.profile);
-        if (!feed) {
-          toast('没有拿到日历订阅地址');
-          return;
-        }
-        const done = await copyText(feed);
-        toast(done ? '订阅链接已复制' : '复制失败，长按上面的地址手动复制', done ? 'ok' : 'danger');
-        return;
-      }
-      case 'mark-all-read': {
-        event.preventDefault();
-        markSeen((feedFromCache() || []).map((a) => a.id));
-        toast('已全部标为已读', 'ok');
-        rerenderBase();
-        return;
-      }
-      case 'modules-toggle': {
-        event.preventDefault();
-        const modules = $$('#course-body details.module');
-        const open = modules.some((d) => !d.open);
-        modules.forEach((d) => { d.open = open; });
-        return;
-      }
-      case 'download-file':
-        event.preventDefault();
-        if (!target.dataset.file) return;
-        target.disabled = true;
-        await downloadCanvasFile(target.dataset.file, target.dataset.name || '文件', target.dataset.href ? canvasHref(target.dataset.href) : '');
-        target.disabled = false;
-        return;
-      case 'hard-reload':
-        event.preventDefault();
-        try {
-          if (window.caches) await Promise.all((await caches.keys()).map((key) => caches.delete(key)));
-          if (navigator.serviceWorker) await Promise.all((await navigator.serviceWorker.getRegistrations()).map((reg) => reg.unregister()));
-        } catch (e) { /* 忽略 */ }
-        location.reload();
-        return;
-      case 'clear-cache':
-        event.preventDefault();
-        clearCache();
-        toast('本地缓存已清除', 'ok');
-        return;
-      case 'logout':
-        event.preventDefault();
-        API.clearConfig();
-        clearCache();
-        state.profile = null;
-        state.courses = null;
-        state.baseHash = null;
-        toast('已退出登录');
-        go('#/setup', { replace: true, reset: true });
-        return;
-      default:
-    }
-  });
+  /** 点击 data-action 元素时做什么；参数是被点的元素 */
+  const ACTIONS = {
+    back(el) {
+      const from = history.state && history.state.canvasLiteFrom;
+      if (from && !isDetailHash(from)) history.back();
+      else go(el.dataset.fallback || '#/home', { replace: true });
+    },
+    'panel-back': panelBack,
+    'panel-close': panelClose,
+    refresh: (el) => refreshArea(panel.contains(el) ? detail : base),
+    retry: (el) => refreshArea(panel.contains(el) ? detail : base, { failedOnly: true }),
+    'scroll-to': (el) => {
+      const id = decodePart((el.getAttribute('href') || '').slice(1));
+      const target = id && document.getElementById(id);
+      if (target) target.scrollIntoView({ behavior: smooth(), block: 'start' });
+      else if (!id.startsWith('rt-')) toast(id === 'agenda-overdue' ? '没有逾期的' : '这一天没有要交的');
+    },
+    search: openPalette,
+    'overlay-close': closeOverlays,
+    'palette-pick': (el) => chooseHit(Number(el.dataset.index)),
+    'switch-course': openCourseSheet,
+    'toggle-token': (el) => {
+      const input = $('#f-token');
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      el.setAttribute('aria-pressed', String(reveal));
+      input.focus();
+    },
+    theme: (el) => setTheme(el.dataset.value),
+    'cycle-theme': () => {
+      const order = ['auto', 'light', 'dark'];
+      const next = order[(order.indexOf(config.theme) + 1) % order.length];
+      setTheme(next);
+      toast({ auto: '外观：跟随系统', light: '外观：浅色', dark: '外观：深色' }[next]);
+    },
+    'copy-ics': async () => {
+      const done = await copyText(calendarFeedUrl(store.peek('profile')));
+      toast(done ? '订阅链接已复制' : '复制失败，长按上面的地址手动复制', done ? 'ok' : 'danger');
+    },
+    'mark-all-read': () => {
+      markSeen(feedItems().map((a) => a.id));
+      paintBase();
+      toast('已全部标为已读', 'ok');
+    },
+    'modules-toggle': () => {
+      const modules = $$('#course-body details.module');
+      const open = modules.some((d) => !d.open);
+      modules.forEach((d) => { d.open = open; });
+    },
+    'download-file': async (el) => {
+      el.disabled = true;
+      await downloadCanvasFile(el.dataset.file, el.dataset.name, el.dataset.href);
+      el.disabled = false;
+    },
+    'hard-reload': async () => {
+      // 没网时把离线文件删掉，就再也打不开了
+      if (navigator.onLine === false) return void toast('现在离线，联网后再更新', 'danger');
+      try {
+        if (window.caches) await Promise.all((await caches.keys()).map((key) => caches.delete(key)));
+        if (navigator.serviceWorker) await Promise.all((await navigator.serviceWorker.getRegistrations()).map((reg) => reg.unregister()));
+      } catch (e) { /* 忽略 */ }
+      location.reload();
+      return undefined;
+    },
+    'clear-cache': () => {
+      store.clear();
+      state.feedIds = null;
+      paintBase({ renew: true });
+      toast('本地缓存已清除', 'ok');
+    },
+    logout,
+  };
 
-  document.addEventListener('change', (event) => {
-    const input = event.target.closest('[data-action="toggle-done"]');
-    if (!input) return;
-    savePrefs({ hideDone: input.checked });
-    if (state.baseNav === 'home') rerenderBase();
-  });
-
-  // 站内路由链接：统一走 pushState，保证「返回」逻辑一致
   document.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const routeLink = event.target.closest('a[href^="#/"]');
-    if (routeLink && !routeLink.target) {
+
+    const target = event.target.closest('[data-action]');
+    if (target) {
+      const action = ACTIONS[target.dataset.action];
+      if (!action) return; // 复选框走 change 事件
       event.preventDefault();
-      const href = routeLink.getAttribute('href');
-      if (sheet.contains(routeLink)) closeSheet();
-      go(href, { replace: routeLink.hasAttribute('data-replace-route') });
+      action(target);
       return;
     }
 
-    const link = event.target.closest('a[data-internal]');
-    if (!link) return;
+    // 站内路由链接：统一走 pushState，保证「返回」逻辑一致
+    const link = event.target.closest('a[href^="#/"], a[data-internal]');
+    if (!link || link.target) return;
     event.preventDefault();
-    const kind = link.dataset.kind;
-    const courseId = link.dataset.course;
-    if (kind === 'page') go(`#/course/${courseId}/page/${encodeURIComponent(link.dataset.slug || '')}`);
-    else if (kind === 'assignment') go(`#/course/${courseId}/a/${link.dataset.id}`);
-    else if (kind === 'announcement') go(`#/course/${courseId}/ann/${link.dataset.id}`);
-    else if (kind === 'file') downloadCanvasFile(link.dataset.id, link.textContent.trim(), link.getAttribute('href'));
-    else if (kind === 'course') {
-      const tab = link.dataset.tab;
-      const moduleId = link.dataset.module;
-      go(`#/course/${courseId}${tab ? '?tab=' + tab : ''}${moduleId ? '&module=' + moduleId : ''}`);
+    if (!link.dataset.internal) return void go(link.getAttribute('href'), { replace: link.hasAttribute('data-replace-route') });
+    const { kind, course, slug, id, tab, module } = link.dataset;
+    if (kind === 'file') downloadCanvasFile(id, link.textContent.trim(), link.href);
+    else go(routeFor({ kind, courseId: course, slug, id, tab, moduleId: module }) || '#/home');
+  });
+
+  document.addEventListener('change', (event) => {
+    if (!event.target.matches('[data-action="toggle-done"]')) return;
+    savePrefs({ hideDone: event.target.checked });
+    paintBase();
+  });
+
+  document.addEventListener('input', (event) => {
+    if (event.target.id === 'palette-input') runSearch();
+    else if (event.target.id === 'course-search') {
+      state.courseFilter = event.target.value;
+      paintBase();
     }
+  });
+
+  document.addEventListener('submit', (event) => {
+    if (event.target.id !== 'setup-form') return;
+    event.preventDefault();
+    submitSetup();
   });
 
   // 按下课程链接时就开始拿作业，松手时数据多半已经到了
   document.addEventListener('pointerdown', (event) => {
     const link = event.target.closest('a[href^="#/course/"]');
-    if (!link || !API.isConfigured()) return;
-    const m = link.getAttribute('href').match(/#\/course\/(\d+)/);
-    if (m) prefetchKey(`assignments:${m[1]}`, () => API.assignments(m[1]));
+    const m = link && link.getAttribute('href').match(/#\/course\/(\d+)/);
+    if (m && API.isConfigured()) store.prefetch(DATA.assignments(m[1]));
   }, { passive: true });
 
   scrim.addEventListener('click', panelClose);
 
   document.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return; // 中文输入法选字时的回车、方向键不算
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.target.isContentEditable;
-    if ((event.key === 'k' || event.key === 'K') && (event.metaKey || event.ctrlKey)) {
+    const run = (action) => {
       event.preventDefault();
-      if (palette.hidden) openPalette();
-      else closePalette();
-      return;
-    }
-    if (event.key === '/' && !typing && palette.hidden) {
-      event.preventDefault();
-      openPalette();
-      return;
-    }
+      action();
+    };
+    if (/^k$/i.test(event.key) && (event.metaKey || event.ctrlKey)) return void run(palette.hidden ? openPalette : closeOverlays);
+    if (event.key === '/' && !typing && palette.hidden) return void run(openPalette);
     if (event.key === 'Escape') {
-      if (!palette.hidden) return void closePalette();
-      if (!sheet.hidden) return void closeSheet();
-      if (!panel.hidden) {
-        event.preventDefault();
-        panelClose();
-      }
+      if (!palette.hidden || !sheet.hidden) run(closeOverlays);
+      else if (detail.open) run(panelClose);
+      return undefined;
     }
+    if (event.target.id !== 'palette-input') return undefined;
+    if (event.key === 'ArrowDown') run(() => moveHit(1));
+    else if (event.key === 'ArrowUp') run(() => moveHit(-1));
+    else if (event.key === 'Enter') run(() => chooseHit(hits.index));
+    return undefined;
   });
 
   if (dockQuery.addEventListener) {
     dockQuery.addEventListener('change', () => {
-      if (panel.hidden) return;
+      if (!detail.open) return;
       root.classList.toggle('panel-dock', dockQuery.matches);
       scrim.hidden = dockQuery.matches;
+      updateInert();
     });
   }
 
@@ -2986,46 +2601,62 @@
     app.focus();
   });
 
-  window.addEventListener('popstate', render);
-  window.addEventListener('hashchange', () => {
-    if (state.renderedUrl !== location.href) render();
+  /* ---------- 前后台、网络、多个标签页 ---------- */
+
+  document.addEventListener('visibilitychange', renewVisible);
+
+  window.addEventListener('online', () => {
+    root.classList.remove('is-offline');
+    toast('网络已恢复', 'ok');
+    store.forgiveNetwork();
+    renewVisible();
+  });
+  window.addEventListener('offline', () => {
+    root.classList.add('is-offline');
+    toast('当前离线，显示上次的数据');
+  });
+
+  // 每分钟重画一次，「2 小时后」「24 小时内」这类字样才不会停在打开的那一刻；每 5 分钟顺便更新数据
+  let minutes = 0;
+  setInterval(() => {
+    minutes += 1;
+    if (document.hidden || !API.isConfigured()) return;
+    if (minutes % 5 === 0) return void renewVisible();
+    paintBase();
+    if (detail.open) paintDetail();
+  }, MIN);
+
+  // 在另一个标签页退出登录或换了账号：这边跟着变，否则这边会把旧令牌又写回去
+  window.addEventListener('storage', (event) => {
+    if (event.key !== null && event.key !== API.CONFIG_KEY) return;
+    const account = () => `${config.baseUrl}|${config.token}`;
+    const before = account();
+    API.loadConfig();
+    applyTheme();
+    if (account() === before) return;
+    API.cancelAll();
+    store.reset();
+    Object.assign(state, { feedIds: null, setupNotice: '' });
+    base.hash = null;
+    render();
   });
 
   /* ============================ 主题 / 启动 ============================ */
 
+  const darkQuery = media('(prefers-color-scheme: dark)');
+
   function applyTheme() {
-    const theme = config.theme || 'auto';
-    const dark = theme === 'dark' || (theme === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    const dark = config.theme === 'dark' || (config.theme !== 'light' && darkQuery.matches);
     root.dataset.theme = dark ? 'dark' : 'light';
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#0d1017' : '#f4f5f8');
+    $('meta[name="theme-color"]').setAttribute('content', dark ? '#0d1017' : '#f4f5f8');
   }
 
-  if (window.matchMedia) {
-    try {
-      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-        if ((config.theme || 'auto') === 'auto') applyTheme();
-      });
-    } catch (e) { /* 老浏览器忽略 */ }
-  }
+  if (darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
 
-  window.addEventListener('online', () => {
-    toast('网络已恢复', 'ok');
-    root.classList.remove('is-offline');
-  });
-  window.addEventListener('offline', () => {
-    toast('当前离线，显示缓存数据');
-    root.classList.add('is-offline');
-  });
-
-  applyTheme();
-  // 有缓存就先把侧栏的课程列表画出来
-  if (API.isConfigured()) {
-    const cachedCourses = peek('courses');
-    if (Array.isArray(cachedCourses)) state.courses = sortCourses(cachedCourses);
-    const cachedProfile = peek('profile');
-    if (cachedProfile) state.profile = cachedProfile;
-  }
+  // 2.4 以前的缓存格式不一样，用不上了，删掉腾地方
+  try {
+    ['canvas-lite.cache.v3', 'canvas-lite.cache.v2', 'canvas-lite.snapshot.v1'].forEach((key) => localStorage.removeItem(key));
+  } catch (e) { /* 忽略 */ }
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
     window.addEventListener('load', () => {
@@ -3035,5 +2666,8 @@
     });
   }
 
-  render();
+  applyTheme();
+  root.classList.toggle('is-offline', navigator.onLine === false);
+  adoptEntry();
+  render(scrollMemo.get(state.entry));
 })();

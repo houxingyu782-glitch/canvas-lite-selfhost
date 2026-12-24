@@ -164,6 +164,7 @@
         at: entry ? entry.at : 0,
         error: failed ? failed.error : null, // 有 data 又有 error：手上是旧数据，最近一次没更新成
         loading: !entry && inflight.has(key),
+        refreshing: inflight.has(key),
       };
     }
 
@@ -201,6 +202,15 @@
       if (Date.now() - at > freshFor) await fetchInto(source);
     }
 
+    /** 只忘掉内存里的（别的标签页换了账号，存盘的已经由那边处理） */
+    function reset() {
+      epoch += 1;
+      saved = null;
+      memory.clear();
+      failures.clear();
+      inflight.clear();
+    }
+
     return {
       use,
       status,
@@ -216,12 +226,11 @@
       forgiveNetwork() {
         failures.forEach(({ error }, key) => { if (error && error.kind === 'network') failures.delete(key); });
       },
+      reset,
+      /** 连存盘的一起删掉（退出登录、清除缓存） */
       clear() {
-        epoch += 1;
+        reset();
         Array.from(listSaved().keys()).forEach(forget);
-        memory.clear();
-        failures.clear();
-        inflight.clear();
       },
     };
   }

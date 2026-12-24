@@ -130,6 +130,17 @@
     return { label: `${fmtDate(d, now)} ${time}`, short: fmtDate(d, now), ...common };
   }
 
+  /** 学校时区的钟点和本机是不是一样。两边夏令时可能不同步，所以半年后也比一次 */
+  function sameClock(zone, now) {
+    const ref = now || new Date();
+    const show = (d, timeZone) => new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', day: 'numeric', hour: 'numeric', minute: 'numeric' }).format(d);
+    try {
+      return [ref, addDays(ref, 182)].every((d) => show(d, zone) === show(d));
+    } catch (e) {
+      return true; // 浏览器不认识这个时区名，就不拿它说事
+    }
+  }
+
   function greeting(now) {
     const hour = (now || new Date()).getHours();
     if (hour < 6) return '夜深了';
@@ -151,6 +162,13 @@
     if (sub.graded === true || sub.workflow_state === 'graded' || sub.score != null) return { label: '已评分', tone: 'ok', done: true };
     if (handedIn) return { label: '已提交', tone: 'info', done: true };
     return { label: '未提交', tone: 'muted', done: false };
+  }
+
+  /** 不看分数的成绩：「通过」「A−」「85%」；按分数打分的作业返回空 */
+  function gradeLabel(a) {
+    const grade = a && a.submission && a.submission.grade;
+    if (grade == null || grade === '' || !a.grading_type || a.grading_type === 'points') return '';
+    return { complete: '通过', incomplete: '未通过' }[grade] || String(grade);
   }
 
   const NO_ONLINE = new Set(['none', 'not_graded', 'on_paper', 'wiki_page']);
@@ -242,6 +260,55 @@
       return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
     });
     return list;
+  }
+
+  /** 每门课一个颜色编号：按课程编号挑，撞了就顺延到下一个没用过的。
+   *  从小编号排起，以后新加的课不会让原来的课变色 */
+  function courseColorIndex(courses, count) {
+    const pick = (id) => {
+      let hash = 0;
+      for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) % 997;
+      return hash % count;
+    };
+    const out = new Map();
+    const used = new Set();
+    const ids = (courses || []).map((c) => String(c.id)).sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+    ids.forEach((id) => {
+      let index = pick(id);
+      for (let n = 1; n < count && used.has(index); n += 1) index = (index + 1) % count;
+      used.add(index);
+      out.set(id, index);
+    });
+    return out;
+  }
+
+  /** 页头写哪个学期：多数课所在的那个。没分学期的课 Canvas 会放进 Default Term，不算 */
+  function currentTerm(courses) {
+    const count = new Map();
+    (courses || []).forEach((c) => {
+      const name = String((c && c.term && c.term.name) || '').trim();
+      if (name && !/^default term$/i.test(name)) count.set(name, (count.get(name) || 0) + 1);
+    });
+    const [top] = Array.from(count).sort((a, b) => b[1] - a[1]);
+    return top ? top[0] : '';
+  }
+
+  /** 一门课接下来要交的，按截止时间排。作业列表和时间线两边都看：
+   *  列表最全，但可能是几分钟前的；只要有一边说交了就算交了 */
+  function upcomingWork(courseId, assignments, agenda, now) {
+    const ref = now || new Date();
+    const map = new Map();
+    (assignments || []).forEach((a) => {
+      if (parseDate(a.due_at) > ref) map.set(String(a.id), { title: a.name, dueAt: a.due_at, done: submissionState(a.submission).done });
+    });
+    (agenda || []).forEach((item) => {
+      if (String(item.courseId) !== String(courseId) || !item.actionable || !(parseDate(item.dueAt) > ref)) return;
+      const key = item.assignmentId != null ? String(item.assignmentId) : `${item.type}:${item.title}:${item.dueAt}`;
+      const known = map.get(key);
+      if (known) known.done = known.done || item.done;
+      else map.set(key, { title: item.title, dueAt: item.dueAt, done: item.done });
+    });
+    return Array.from(map.values()).filter((x) => !x.done).sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
   }
 
   /* ---------- 「今天」时间线 ---------- */
@@ -461,8 +528,10 @@
     fmtStamp,
     dayTitle,
     dueMeta,
+    sameClock,
     greeting,
     submissionState,
+    gradeLabel,
     tracksSubmission,
     assignmentStatus,
     isQuiz,
@@ -470,6 +539,9 @@
     courseCode,
     courseGrade,
     sortCourses,
+    courseColorIndex,
+    currentTerm,
+    upcomingWork,
     buildAgenda,
     normalizeAnnouncement,
     newestFirst,

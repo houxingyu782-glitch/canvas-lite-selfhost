@@ -1,13 +1,17 @@
 /* Canvas Lite · Service Worker
  * 只缓存应用外壳；Canvas 数据永远走网络，避免看到过期成绩。
  */
-const VERSION = 'canvas-lite-v2.4.1';
+const VERSION = 'canvas-lite-v2.5.0';
 const SHELL = [
   './',
   './index.html',
   './css/style.css',
-  './js/api.js',
+  './js/logic.js',
   './js/grades.js',
+  './js/api.js',
+  './js/store.js',
+  './js/richtext.js',
+  './js/dom.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon.svg',

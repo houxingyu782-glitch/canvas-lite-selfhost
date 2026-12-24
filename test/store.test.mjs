@@ -53,10 +53,10 @@ test('第一次读：先说在加载，拿到后通知；没过期不重复取',
   const changed = [];
   const store = createStore({ storage: fakeStorage(), onChange: (key) => changed.push(key) });
   const s = source('todo', [[1]]);
-  assert.deepEqual(store.use(s), { data: undefined, at: 0, error: null, loading: true });
+  assert.deepEqual(store.use(s), { data: undefined, at: 0, error: null, loading: true, refreshing: true });
   store.use(s);
   await settle();
-  assert.deepEqual(store.use(s), { data: [1], at: START, error: null, loading: false });
+  assert.deepEqual(store.use(s), { data: [1], at: START, error: null, loading: false, refreshing: false });
   assert.deepEqual(changed, ['todo']);
   assert.equal(s.calls, 1);
 });
@@ -76,7 +76,7 @@ test('过期了：先给旧的，后台更新；重启后还在，而且只解�
   assert.equal(s.calls, 1, '只是重画的话不去更新');
   assert.deepEqual(store.use(s, { renew: true }).data, ['旧']);
   await settle();
-  assert.deepEqual(store.status('todo'), { data: ['新'], at: START + 2 * MINUTE, error: null, loading: false });
+  assert.deepEqual(store.status('todo'), { data: ['新'], at: START + 2 * MINUTE, error: null, loading: false, refreshing: false });
   assert.equal(store.peek('broken'), undefined);
 });
 
