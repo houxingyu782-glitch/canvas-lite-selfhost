@@ -5,7 +5,8 @@
  *   holidayData()  放假了：人还在，一门进行中的课都没有
  *   messyData()    真实账号里见得到的麻烦：没权限的课、被日期限制的课、每周同名的辅导课、
  *                  Canvas 不知道交没交的外部工具、条目多到要单独取的模块、还没开放的作业、
- *                  只给等级不给分数的课、没有空格的长网址和长文件名、下载地址不带钥匙的文件
+ *                  只给等级不给分数的课、没有空格的长网址和长文件名、下载地址不带钥匙的文件、
+ *                  计分的讨论、老师贴的指向「模块里某一项」的链接
  *
  * 字符串里的 {BASE} 会换成假 Canvas 自己的地址（真 Canvas 的 html_url 也是绝对地址）。
  */
@@ -380,6 +381,17 @@ export function messyData() {
       html_url: '{BASE}/courses/201/assignments/8005',
       submission: submission({ id: 9805, workflow_state: 'graded', submitted_at: at(-21, 10), graded_at: at(-21, 10), score: 0, grade: 'complete' }),
     },
+    {
+      id: 8006,
+      course_id: 201,
+      name: 'Week 5 Discussion',
+      description: '<p>说说你家里的隔热做得怎么样。</p>',
+      due_at: at(6, 17),
+      points_possible: 5,
+      submission_types: ['discussion_topic'],
+      html_url: '{BASE}/courses/201/assignments/8006',
+      submission: submission({ id: 9806 }),
+    },
   ];
   const event = (id, days, hour, extra = {}) => ({
     plannable_type: 'calendar_event',
@@ -428,11 +440,20 @@ export function messyData() {
         { id: 7203, title: 'Orientation week', message: '<p>See you there.</p>', posted_at: at(-10, 11), author: { display_name: 'Student Hub' }, html_url: '{BASE}/courses/204/discussion_topics/7203', is_announcement: true, read_state: 'read' },
       ],
     },
+    // Canvas 的文档里没说会给 is_announcement，这里就不给
+    topics: {
+      201: [
+        { id: 7301, title: 'Week 5 Discussion', message: '<p>说说你家里的隔热做得怎么样。</p>', posted_at: at(-3, 9), user_name: 'Tutor Lee', html_url: '{BASE}/courses/201/discussion_topics/7301', assignment_id: 8006, assignment: assignments[5], discussion_subentry_count: 12 },
+        { id: 7302, title: '自我介绍', message: '<p>说说你是谁。</p>', posted_at: at(-30, 9), user_name: 'Tutor Lee', html_url: '{BASE}/courses/201/discussion_topics/7302', assignment_id: null, discussion_subentry_count: 0 },
+      ],
+    },
     modules: {
       201: [
         { id: 401, name: 'Unit outline', items: [
           { id: 40, title: 'AMME2262_AMME9262_Unit_of_Study_Outline_Semester_2_2026_final_v3_REVISED.pdf', type: 'File', content_id: 599, html_url: '{BASE}/courses/201/modules/items/40' },
           { id: 41, title: '课程大纲', type: 'Page', page_url: 'outline', html_url: '{BASE}/courses/201/modules/items/41' },
+          { id: 42, title: 'Week 5 Discussion', type: 'Discussion', content_id: 7301, html_url: '{BASE}/courses/201/modules/items/42' },
+          { id: 43, title: '自我介绍', type: 'Discussion', content_id: 7302, html_url: '{BASE}/courses/201/modules/items/43' },
         ] },
         {
           id: 402,
@@ -442,7 +463,7 @@ export function messyData() {
         },
       ],
     },
-    pages: { 201: { outline: { title: '课程大纲', url: 'outline', updated_at: at(-30), html_url: '{BASE}/courses/201/pages/outline', body: '<p>评分：作业 40%，期末 60%。</p>' } } },
+    pages: { 201: { outline: { title: '课程大纲', url: 'outline', updated_at: at(-30), html_url: '{BASE}/courses/201/pages/outline', body: '<p>评分：作业 40%，期末 60%。</p><p><a href="{BASE}/courses/201/modules/items/42">每周讨论</a>、<a href="{BASE}/courses/201/modules/items/510">第 11 讲的讲义</a>、<a href="{BASE}/courses/201/modules#module_402">全部讲义</a></p>' } } },
     planner: [
       event(6101, 1, 10),
       event(6102, 8, 10, { location_name: `Zoom：https://uni-example.zoom.us/j/81234567890?pwd=${'QWxhZGRpbjpvcGVu'.repeat(4)} 密码 246810` }),

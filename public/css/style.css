@@ -739,6 +739,7 @@ html.panel-dock .course-grid { grid-template-columns: minmax(0, 1fr); }
 .module-caret { width: 18px; height: 18px; color: var(--faint); transition: transform .2s; }
 .module[open] .module-caret { transform: rotate(180deg); }
 .module-focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+#module-target { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .module-items { border-top: 1px solid var(--border); padding: 4px 0; }
 .module-empty { padding: 10px 16px; }
 .module-item {
@@ -929,6 +930,7 @@ html.panel-dock .gc-top .gh-side { display: flex; flex-wrap: wrap; gap: 4px 14px
 .facts dd { margin: 0; min-width: 0; font-weight: 500; font-size: 14.5px; overflow-wrap: anywhere; }
 .facts dd small { margin-left: 8px; color: var(--muted); font-weight: 400; font-size: 13px; }
 .attach-list { margin-bottom: 18px; }
+.detail-meta + .attach-list { margin-top: 14px; }
 
 .detail-section { margin: 18px 0; }
 .detail-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 2px 8px; }

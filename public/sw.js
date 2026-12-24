@@ -8,8 +8,8 @@
  * VERSION 和 FINGERPRINT 由 npm run stamp 写入，不要手改。FINGERPRINT 是下面这些文件的内容摘要：
  * 文件改了却没更新它，浏览器会一直用旧的，或者怎么都装不上，所以 npm test 会检查。
  */
-const VERSION = '2.6.0';
-const FINGERPRINT = 'a266d886c122-b17df24390f3';
+const VERSION = '2.6.1';
+const FINGERPRINT = 'cf6e504513f5-9e5eb88dd9f5';
 const CACHE = `canvas-lite-v${VERSION}-${FINGERPRINT}`;
 
 const SHELL = [

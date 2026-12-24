@@ -121,7 +121,10 @@ test('站内链接识别', async () => {
   assert.deepEqual(await target('/courses/7/files/3/download?wrap=1'), { kind: 'file', courseId: '7', id: '3' });
   assert.deepEqual(await target('/files/3'), { kind: 'file', courseId: '', id: '3' });
   assert.deepEqual(await target('/courses/7/modules/55'), { kind: 'course', courseId: '7', tab: 'modules', moduleId: '55' });
-  assert.deepEqual(await target('/courses/7/modules/items/99'), { kind: 'course', courseId: '7', tab: 'modules' });
+  assert.deepEqual(await target('/courses/7/modules#module_55'), { kind: 'course', courseId: '7', tab: 'modules', moduleId: '55' });
+  assert.deepEqual(await target('/courses/7/modules'), { kind: 'course', courseId: '7', tab: 'modules' });
+  assert.deepEqual(await target('/courses/7/modules/items/99'), { kind: 'moduleItem', courseId: '7', id: '99' });
+  assert.deepEqual(await target('/courses/7/wiki/week-1'), { kind: 'page', courseId: '7', slug: 'week-1' });
   assert.deepEqual(await target('/courses/7/'), { kind: 'course', courseId: '7' });
   for (const other of ['/courses/7/quizzes/2', '/courses/7/external_tools/4', '/courses/7/assignments/syllabus', '/courses/7abc', '/login', 'https://evil.example.com/courses/7', 'http://[坏地址']) {
     assert.equal(await target(other), null, other);

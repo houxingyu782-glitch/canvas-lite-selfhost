@@ -25,7 +25,7 @@
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.6.0';
+  const VERSION = '2.6.1';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
@@ -173,6 +173,7 @@
       case 'page': return target.slug ? `${course}/page/${encodeURIComponent(target.slug)}` : '';
       case 'assignment': return `${course}/a/${target.id}`;
       case 'announcement': return `${course}/ann/${target.id}`;
+      case 'moduleItem': return moduleItemRoute(target.courseId, target.id);
       case 'course': return `${course}${target.tab ? `?tab=${target.tab}` : ''}${target.moduleId ? `&module=${target.moduleId}` : ''}`;
       default: return '';
     }
@@ -378,7 +379,7 @@
 
   /** 切回前台、网络恢复、停留久了：旧了的数据更新一遍，「几分钟前」这类字样也跟着走 */
   function renewVisible() {
-    if (document.hidden || !API.isConfigured()) return;
+    if (document.hidden || !API.isConfigured() || base.view === setupView) return;
     paintBase({ renew: true });
     if (detail.open) paintDetail({ renew: true });
     prefetchSoon();
@@ -436,7 +437,8 @@
       for (;;) {
         // 每次重新排：中途换了页面，就先取新页面要用的
         const next = prefetchList().find(([source]) => !tried.has(source.key));
-        if (!next || document.hidden || navigator.onLine === false || config.token !== token || API.isRateLow()) break;
+        // 正在换令牌的话也停下：旧令牌可能已经在 Canvas 里删了，再用它去取会被当成「失效」
+        if (!next || document.hidden || navigator.onLine === false || config.token !== token || base.view === setupView || API.isRateLow()) break;
         tried.add(next[0].key);
         await store.prefetch(...next);
       }
@@ -696,6 +698,7 @@
   function paintBase({ renew = false, reset = false } = {}) {
     if (base.view === setupView && !reset) return; // 登录表单填到一半不能动
     const out = draw(base, renew);
+    if (base.view !== setupView) store.use(DATA.courses, { renew }); // 侧栏、搜索、角标都靠它，用不到它的页面（设置）也要有
     if (reset) app.innerHTML = out.html;
     else patch(app, out.html);
     showBusy(base, app);
@@ -706,8 +709,9 @@
     const focus = base.scrollToId && document.getElementById(base.scrollToId);
     if (focus) {
       base.scrollToId = '';
-      focus.open = true; // 原位更新不动折叠状态，点名要看的模块得自己打开
-      setTimeout(() => focus.scrollIntoView({ block: 'start', behavior: smooth() }), 60);
+      const box = focus.closest('details');
+      box.open = true; // 原位更新不动折叠状态，点名要看的模块得自己打开
+      setTimeout(() => focus.scrollIntoView({ block: focus === box ? 'start' : 'center', behavior: smooth() }), 60);
     }
   }
 
@@ -732,7 +736,7 @@
       query: route.query,
       nav: matched.nav,
       courseId: matched.view === courseView ? matched.params[0] : null,
-      scrollToId: route.query.get('module') ? `module-${route.query.get('module')}` : '',
+      scrollToId: route.query.get('item') ? 'module-target' : route.query.get('module') ? `module-${route.query.get('module')}` : '',
     });
     state.courseFilter = '';
     want.page = 0;
@@ -929,7 +933,6 @@
     return code ? `<span class="ctag" style="--c:${colorOf(courseId)}">${esc(code)}</span>` : '';
   }
 
-  /** 附件列表：作业的附件、自己交的文件、公告的附件 */
   /** 附件链接的属性。地址要登录 Canvas 才打得开的，改成点的时候再去取一个能直接下载的 */
   function fileAttrs(url) {
     const href = linkHref(url);
@@ -939,6 +942,7 @@
     return `href="${esc(href)}" ${how}`;
   }
 
+  /** 附件列表：作业的附件、自己交的文件、公告的附件 */
   function fileList(files) {
     const rows = (files || []).filter(Boolean).map((f) => {
       const attrs = fileAttrs(f.url);
@@ -1600,6 +1604,7 @@
   function modulesBody(course, { query, use, peek }) {
     const res = use(DATA.modules(course.id));
     const focusId = query.get('module');
+    const itemId = query.get('item');
     peek(DATA.assignments(course.id)); // 测验要靠作业列表对应到站内页面
     return staleNote(res) + show(res, (modules) => {
       const list = modules.filter(Boolean);
@@ -1608,7 +1613,8 @@
         <div class="module-tools"><button class="btn btn-ghost btn-sm" data-action="modules-toggle" type="button">全部展开 / 收起</button></div>
         <div class="stack">${list.map((m, index) => {
           const focus = String(m.id) === focusId;
-          const open = focus || (openModules.has(String(m.id)) ? openModules.get(String(m.id)) : index === 0);
+          const holdsItem = !!itemId && present(m.items).some((i) => String(i.id) === itemId);
+          const open = focus || holdsItem || (openModules.has(String(m.id)) ? openModules.get(String(m.id)) : index === 0);
           const count = Array.isArray(m.items) ? present(m.items).filter((i) => String(i.type).toLowerCase() !== 'subheader').length : m.items_count || 0;
           const opens = parseDate(m.unlock_at);
           const locked = m.state === 'locked' ? (opens && opens > new Date() ? `${fmtDateTime(opens)} 开放` : '未开放') : '';
@@ -1619,16 +1625,16 @@
               <span class="module-count">${count} 项</span>
               ${icon('down', 'module-caret')}
             </summary>
-            <div class="module-items">${moduleItemsHtml(m, count, course)}</div>
+            <div class="module-items">${moduleItemsHtml(m, count, course, itemId)}</div>
           </details>`;
         }).join('')}</div>
         ${modules.truncated ? '<p class="empty-inline">模块较多，只显示了前一部分</p>' : ''}`;
     });
   }
 
-  function moduleItemsHtml(m, count, course) {
+  function moduleItemsHtml(m, count, course, itemId) {
     const items = present(m.items);
-    if (items.length) return items.map((item) => moduleItemRow(item, course)).join('');
+    if (items.length) return items.map((item) => moduleItemRow(item, course, String(item.id) === itemId)).join('');
     if (!count) return '<p class="empty-inline module-empty">这个模块还没有内容</p>';
     return `<p class="empty-inline module-empty">有 ${count} 项内容没加载出来。<button class="link-btn" data-action="refresh" type="button">刷新试试</button>，或<a class="link-btn" href="${esc(canvasHref(`/courses/${course.id}/modules/${m.id}`))}" target="_blank" rel="noopener">在 Canvas 里看</a></p>`;
   }
@@ -1656,10 +1662,21 @@
     }
     if (type === 'externalurl') {
       const target = internalTarget(item.external_url || item.url, API.canvasOrigin());
-      if (target && target.kind === 'file') return { file: target.id };
-      return target ? { route: routeFor(target) } : null;
+      if (!target) return null;
+      if (target.kind === 'file') return { file: target.id };
+      // 指向模块里另一项的，只指过去，不接着往下追：两项互相指着的话就没完没了
+      return { route: target.kind === 'moduleItem' ? moduleItemHref(target.courseId, target.id) : routeFor(target) };
     }
     return null;
+  }
+
+  const moduleItemHref = (courseId, itemId) => `#/course/${courseId}?tab=modules&item=${itemId}`;
+
+  /** 老师贴的「模块里某一项」的链接：能在这里打开就直接打开；打不开的（文件、别的网站、还没取到）到模块里把它指出来 */
+  function moduleItemRoute(courseId, itemId) {
+    const item = peekList(DATA.modules(courseId)).flatMap((m) => present(m.items)).find((i) => String(i.id) === String(itemId));
+    const target = item && moduleTarget(item, { id: courseId });
+    return (target && target.route) || moduleItemHref(courseId, itemId);
   }
 
   const MODULE_TYPES = {
@@ -1667,12 +1684,12 @@
     discussion: ['讨论', 'chat'], externaltool: ['工具', 'external'], externalurl: ['链接', 'link'],
   };
 
-  function moduleItemRow(item, course) {
+  function moduleItemRow(item, course, isTarget) {
     const type = String(item.type || '').toLowerCase();
     const title = esc(item.title || '');
     if (type === 'subheader') return `<div class="module-sub">${title}</div>`;
 
-    const indent = item.indent ? ` style="--indent:${Math.min(4, Number(item.indent) || 0)}"` : '';
+    const open = `class="module-item"${isTarget ? ' id="module-target"' : ''}${item.indent ? ` style="--indent:${Math.min(4, Number(item.indent) || 0)}"` : ''}`;
     const [label, ic] = MODULE_TYPES[type] || ['内容', 'link'];
     const inner = (arrow) => `<span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}</span><span class="mi-type">${label}</span>${arrow ? icon(arrow, 'row-arrow') : ''}`;
     // 外部工具的 external_url 是启动接口，直接打开没用，要从 Canvas 里进
@@ -1680,13 +1697,13 @@
     const target = moduleTarget(item, course);
 
     if (target && target.file) {
-      return `<button class="module-item" data-action="download-file" type="button" data-file="${esc(target.file)}" data-name="${esc(item.title || '文件')}" data-href="${esc(outside)}"${indent}>${inner('download')}</button>`;
+      return `<button ${open} data-action="download-file" type="button" data-file="${esc(target.file)}" data-name="${esc(item.title || '文件')}" data-href="${esc(outside)}">${inner('download')}</button>`;
     }
     if (target && target.route) {
-      return `<a class="module-item" href="${esc(target.route)}${target.route.includes('?') ? '' : '?from=modules'}"${indent}>${inner('right')}</a>`;
+      return `<a ${open} href="${esc(target.route)}${target.route.includes('?') ? '' : '?from=modules'}">${inner('right')}</a>`;
     }
-    if (outside) return `<a class="module-item" href="${esc(outside)}" target="_blank" rel="noopener"${indent}>${inner('external')}</a>`;
-    return `<div class="module-item"${indent}>${inner('')}</div>`;
+    if (outside) return `<a ${open} href="${esc(outside)}" target="_blank" rel="noopener">${inner('external')}</a>`;
+    return `<div ${open}>${inner('')}</div>`;
   }
 
   /* ---------- 成绩构成：每项占比 + 已得分 ---------- */
@@ -2337,14 +2354,20 @@
     };
   }
 
-  function announcementDetail({ params: [courseId, id], use, peek }) {
+  const FROM_ANNOUNCEMENTS = new Set(['today', 'feed', 'announcements', 'overview']);
+
+  function announcementDetail({ params: [courseId, id], query, use, peek }) {
     const listed = [...(peek(DATA.announcements(courseId)) || []), ...(peek(DATA.feed) || [])].find((a) => String(a.id) === id);
     const res = listed ? { data: listed } : use(DATA.topic(courseId, id));
     const a = normalizeAnnouncement(res.data || {}, courseId);
-    // 模块里的讨论也从这里打开，和公告是同一种东西，只是能回复
-    const discussion = !!res.data && res.data.is_announcement === false;
+    // 模块里的讨论也从这里打开，和公告是同一种东西，只是能回复。
+    // is_announcement 不在 Canvas 的文档里，没给的话看是从哪里点进来的：公告栏目里找不到的，多半是讨论
+    const { is_announcement: flag, assignment_id: assignmentId } = res.data || {};
+    const discussion = !!res.data && !listed && (typeof flag === 'boolean' ? !flag : !FROM_ANNOUNCEMENTS.has(query.get('from')));
     const kind = discussion ? '讨论' : '公告';
     const replies = discussion && Number(res.data.discussion_subentry_count);
+    peek(DATA.assignments(courseId));
+    const graded = discussion && assignmentId != null ? cachedAssignment(courseId, assignmentId) || res.data.assignment : null;
     const href = canvasHref(a.htmlUrl || `/courses/${courseId}/discussion_topics/${id}`);
     return {
       title: res.data ? a.title : kind,
@@ -2353,6 +2376,7 @@
         <p class="eyebrow">${icon(discussion ? 'chat' : 'megaphone')} ${kind}</p>
         <h1 tabindex="-1">${esc(a.title)}</h1>
         <p class="detail-meta">${a.author ? `${icon('user')} ${esc(a.author)} · ` : ''}${esc(fmtDateTime(a.postedAt))}</p>
+        ${graded ? `<div class="card list attach-list">${assignmentRow({ ...graded, name: '这个讨论计分' }, { id: courseId }, 'modules')}</div>` : ''}
         ${lockNote(raw, '内容')}
         ${a.message || !raw.locked_for_user ? richText(a.message, courseId, '没有正文。') : ''}
         ${fileList(raw.attachments)}
@@ -2653,10 +2677,12 @@
       return undefined;
     },
     'clear-cache': () => {
+      if (navigator.onLine === false) return void toast('现在离线，清掉就什么都看不到了，联网后再清', 'danger');
       store.clear();
       state.feedIds = null;
       paintBase({ renew: true });
       toast('本地缓存已清除', 'ok');
+      return undefined;
     },
     logout,
   };

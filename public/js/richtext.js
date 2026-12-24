@@ -66,10 +66,16 @@
     const [, courseId, section, id] = m;
     const numeric = /^\d+$/.test(id || '');
     if (!section) return { kind: 'course', courseId };
-    if (section === 'pages' && id) return { kind: 'page', courseId, slug: decode(id) };
+    if ((section === 'pages' || section === 'wiki') && id) return { kind: 'page', courseId, slug: decode(id) }; // wiki 是以前的写法，抄了好几年的课件里还有
     if (section === 'assignments' && numeric) return { kind: 'assignment', courseId, id };
     if ((section === 'discussion_topics' || section === 'announcements') && numeric) return { kind: 'announcement', courseId, id };
-    if (section === 'modules') return { kind: 'course', courseId, tab: 'modules', ...(numeric ? { moduleId: id } : {}) };
+    if (section === 'modules') {
+      // 链到某一项是 modules/items/99；链到某个模块有两种写法：modules/55 和 modules#module_55
+      const [, itemId] = path.match(/\/modules\/items\/(\d+)$/) || [];
+      if (itemId) return { kind: 'moduleItem', courseId, id: itemId };
+      const [, moduleId] = (numeric ? `#module_${id}` : url.hash).match(/^#module_(\d+)$/) || [];
+      return { kind: 'course', courseId, tab: 'modules', ...(moduleId ? { moduleId } : {}) };
+    }
     if (section === 'announcements' || section === 'grades') return { kind: 'course', courseId, tab: section };
     if (section === 'assignments' && !id) return { kind: 'course', courseId, tab: 'assignments' };
     return null;

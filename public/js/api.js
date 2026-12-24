@@ -474,7 +474,6 @@
 
     announcement: (courseId, topicId) => getOne(`/api/v1/courses/${courseId}/discussion_topics/${topicId}`),
 
-
     frontPage: (courseId) => getOne(`/api/v1/courses/${courseId}/front_page`),
 
     page: (courseId, slug) => getOne(`/api/v1/courses/${courseId}/pages/${encodeURIComponent(slug)}`),

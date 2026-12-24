@@ -6,6 +6,7 @@
  *   node test/e2e.mjs --headed   看得见浏览器
  */
 import { runScenarios } from './harness.mjs';
+import { directLinks, moduleLinks, searching, settings } from './e2e/corners.mjs';
 import { course } from './e2e/course.mjs';
 import { desktop } from './e2e/desktop.mjs';
 import { history } from './e2e/history.mjs';
@@ -26,6 +27,10 @@ const SCENARIOS = {
   真实但不规整的数据: messy,
   '刷新失败、令牌失效、退出登录': trouble,
   后退回到原来的位置: history,
+  '直接打开链接、点数字和日期': directLinks,
+  '搜索：键盘和各种结果': searching,
+  '设置里的按钮、换令牌换到一半': settings,
+  '模块：讨论和老师贴的链接': moduleLinks,
 };
 
 const words = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
