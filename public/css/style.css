@@ -40,12 +40,14 @@
   --shadow-lg: 0 24px 60px -20px rgba(16, 24, 40, 0.35);
   --radius: 14px;
   --radius-sm: 10px;
-  --sidebar-w: 264px;
+  --sidebar-w: calc(264px + var(--safe-l));
   --panel-w: min(600px, 44vw);
   --content-w: 1080px;
   --tabbar-h: 60px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  --safe-l: env(safe-area-inset-left, 0px); /* 手机横过来，刘海在左边或右边 */
+  --safe-r: env(safe-area-inset-right, 0px);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   color-scheme: light;
 }
@@ -146,7 +148,7 @@ h1[tabindex="-1"]:focus { outline: none; }
 
 /* ============================ 外框 ============================ */
 
-.app { outline: none; min-height: 100vh; min-height: 100dvh; }
+.app { outline: none; min-height: 100vh; min-height: 100dvh; padding-left: var(--safe-l); padding-right: var(--safe-r); }
 
 .page {
   width: 100%;
@@ -162,7 +164,7 @@ body.has-chrome .app { padding-bottom: calc(var(--tabbar-h) + var(--safe-b)); }
   position: fixed; inset: auto 0 0 0; z-index: 30;
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   height: calc(var(--tabbar-h) + var(--safe-b));
-  padding-bottom: var(--safe-b);
+  padding: 0 var(--safe-r) var(--safe-b) var(--safe-l);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   backdrop-filter: saturate(180%) blur(18px);
   -webkit-backdrop-filter: saturate(180%) blur(18px);
@@ -192,7 +194,7 @@ body.has-chrome .app { padding-bottom: calc(var(--tabbar-h) + var(--safe-b)); }
   position: fixed; inset: 0 auto 0 0; z-index: 20;
   width: var(--sidebar-w);
   display: none; flex-direction: column;
-  padding: 18px 12px 12px;
+  padding: 18px 12px 12px calc(12px + var(--safe-l));
   background: var(--surface);
   border-right: 1px solid var(--border);
 }
@@ -259,7 +261,7 @@ body.has-chrome .app { padding-bottom: calc(var(--tabbar-h) + var(--safe-b)); }
 @media (min-width: 860px) {
   body.has-chrome .sidebar { display: flex; }
   body.has-chrome .tabbar { display: none; }
-  body.has-chrome .app { margin-left: var(--sidebar-w); padding-bottom: 0; }
+  body.has-chrome .app { margin-left: var(--sidebar-w); padding-left: 0; padding-bottom: 0; }
   .page { padding: 28px 32px 48px; }
   .only-mobile { display: none !important; }
 }
@@ -643,7 +645,8 @@ html.panel-dock .course-grid { grid-template-columns: minmax(0, 1fr); }
 .course-page { padding-top: 0; }
 .course-head {
   position: relative;
-  margin: 0 -16px 18px; padding: calc(10px + var(--safe-t)) 16px 0;
+  margin: 0 calc(-16px - var(--safe-r)) 18px calc(-16px - var(--safe-l));
+  padding: calc(10px + var(--safe-t)) calc(16px + var(--safe-r)) 0 calc(16px + var(--safe-l));
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--c) 14%, transparent), transparent 85%),
     var(--surface);
@@ -862,7 +865,7 @@ label.setting-row { cursor: pointer; }
   transition: transform .26s var(--ease), opacity .2s ease;
 }
 .panel.in { transform: none; opacity: 1; }
-.panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: calc(24px + var(--safe-b)); }
+.panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-r) calc(24px + var(--safe-b)) 0; }
 html.panel-open:not(.panel-dock) { overflow: hidden; }
 
 @media (min-width: 640px) {
@@ -885,7 +888,7 @@ html.panel-dock .gc-top .gh-side { display: flex; flex-wrap: wrap; gap: 4px 14px
 .panel-bar {
   position: sticky; top: 0; z-index: 2;
   display: flex; align-items: center; gap: 6px;
-  padding: calc(8px + var(--safe-t)) 10px 8px;
+  padding: calc(8px + var(--safe-t)) calc(10px + var(--safe-r)) 8px 10px;
   background: color-mix(in srgb, var(--surface) 90%, transparent);
   backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
@@ -1094,7 +1097,7 @@ html.no-chrome .app { margin: 0 !important; padding: 0 !important; }
   .setup {
     max-width: 1040px;
     grid-template-columns: minmax(0, 1fr) 440px; align-content: center; align-items: center; gap: 64px;
-    padding: 40px;
+    padding: 40px calc(40px + var(--safe-r)) 40px calc(40px + var(--safe-l));
   }
   .setup-intro h1 { font-size: 46px; }
   .setup-points { display: grid; }
