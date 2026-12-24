@@ -1,0 +1,185 @@
+/**
+ * 请求层单元测试：假的 fetch，不联网。
+ * 重点是「分清错误」：令牌失效才登出；没权限、限流、断网、认证页都不能当成别的情况。
+ */
+import assert from 'node:assert/strict';
+import test, { beforeEach, mock } from 'node:test';
+
+globalThis.__CANVAS_LITE_SAME_ORIGIN__ = 1;
+await import('../public/js/api.js');
+const API = globalThis.CanvasAPI;
+const PROFILE = '/api/v1/users/self/profile';
+
+const json = (body, { status = 200, ...headers } = {}) => new Response(JSON.stringify(body), { status, headers });
+const notAuthorized = () => json({ status: 'unauthorized', errors: [{ message: 'user not authorized to perform that action' }] }, { status: 401 });
+
+/** routes(url, 第几次) → Response；记录每次请求的地址 */
+function serve(routes) {
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input, 'https://site.example.com');
+    calls.push(url.pathname + decodeURIComponent(url.search));
+    const seen = calls.filter((x) => x.startsWith(url.pathname)).length;
+    return routes(url, seen, init);
+  };
+  return calls;
+}
+
+const failsWith = (promise, kind) => assert.rejects(promise, (err) => {
+  assert.equal(err.name, 'ApiError');
+  assert.equal(err.kind, kind, `应该是 ${kind}，实际是 ${err.kind}（${err.message}）`);
+  return true;
+});
+
+beforeEach(() => {
+  API.setConfig({ baseUrl: 'https://canvas.example.edu', token: 'fake', proxyUrl: '' });
+});
+
+test('令牌失效：报 auth', async () => {
+  serve(() => json({ errors: [{ message: 'Invalid access token.' }] }, { status: 401 }));
+  await failsWith(API.todo(), 'auth');
+  serve(() => json({ errors: [{ message: '登录信息无效' }] }, { status: 401, 'WWW-Authenticate': 'Bearer realm="canvas-lms"' }));
+  await failsWith(API.todo(), 'auth');
+  serve(() => json({ status: 'unauthenticated', errors: [{ message: 'user authorization required' }] }, { status: 401 }));
+  await failsWith(API.todo(), 'auth');
+});
+
+test('没权限看某一项：虽然也是 401，但不能当成令牌失效', async () => {
+  const calls = serve(notAuthorized);
+  await failsWith(API.frontPage(1), 'forbidden');
+  assert.equal(calls.length, 1, '看文字就能判断，不用多发请求');
+});
+
+test('401 说不清原因：拿自己的资料试一次，能拿到就不登出', async () => {
+  const vague = (profile) => (url) => (url.pathname === PROFILE ? profile() : json({ errors: [{ message: '无权访问' }] }, { status: 401 }));
+  const calls = serve(vague(() => json({ id: 1 })));
+  const results = await Promise.allSettled([API.tabs(1), API.tabs(2), API.tabs(3)]);
+  assert.deepEqual(results.map((r) => r.reason.kind), ['forbidden', 'forbidden', 'forbidden']);
+  assert.equal(calls.filter((c) => c === PROFILE).length, 1, '同时来的几个 401 只试一次');
+  serve(vague(() => json({ errors: [] }, { status: 401 })));
+  await failsWith(API.tabs(1), 'auth');
+  serve(vague(() => { throw new TypeError('Failed to fetch'); }));
+  await failsWith(API.tabs(1), 'forbidden');
+});
+
+test('限流：403 带「Rate Limit Exceeded」、额度为负、429 都认得出来，之后预取先停下', async () => {
+  serve(() => new Response('403 Forbidden (Rate Limit Exceeded)', { status: 403, headers: { 'X-Rate-Limit-Remaining': '12.5' } }));
+  await failsWith(API.todo(), 'rate');
+  assert.equal(API.isRateLow(), true);
+  serve(() => new Response('', { status: 403, headers: { 'X-Rate-Limit-Remaining': '-3.2' } }));
+  await failsWith(API.todo(), 'rate');
+  serve(() => new Response('', { status: 429, headers: { 'X-Rate-Limit-Remaining': '600' } }));
+  await failsWith(API.todo(), 'rate');
+  serve(() => json({ errors: [{ message: 'no' }] }, { status: 403, 'X-Rate-Limit-Remaining': '650.0' }));
+  await failsWith(API.todo(), 'forbidden');
+});
+
+test('200 却不是数据（登录页、Wi-Fi 认证页）：报错，不当成「没有内容」', async () => {
+  serve(() => new Response('<html>请先登录校园网</html>', { status: 200 }));
+  await failsWith(API.todo(), 'badresponse');
+  serve(() => json({ message: '不是列表' }));
+  await failsWith(API.todo(), 'badresponse');
+  serve(() => json({ hello: 'world' }));
+  await failsWith(API.testConnection(), 'badresponse');
+  serve(() => json({ id: 42, name: 'Alex' }));
+  assert.equal((await API.testConnection()).id, 42);
+});
+
+test('报错换成人话；代理自己的中文提示原样保留', async () => {
+  const messageOf = (promise) => promise.then(() => null, (err) => err.message);
+  serve(() => json({ errors: [{ message: 'The specified resource does not exist.' }] }, { status: 404 }));
+  assert.match(await messageOf(API.page(1, 'x')), /找不到这项内容/);
+  serve(() => json({ errors: [{ message: '请在 Cloudflare Pages 设置中配置 CANVAS_ORIGIN。' }] }, { status: 503 }));
+  assert.match(await messageOf(API.todo()), /CANVAS_ORIGIN/);
+});
+
+test('网关临时出错或连接断了：再试一次；一直不行才报错', async () => {
+  let calls = serve((url, n) => (n === 1 ? new Response('', { status: 502 }) : json([{ id: 1 }])));
+  assert.equal((await API.todo()).length, 1);
+  assert.equal(calls.length, 2);
+  calls = serve((url, n) => { if (n === 1) throw new TypeError('Failed to fetch'); return json([]); });
+  assert.deepEqual([...await API.todo()], []);
+  calls = serve(() => { throw new TypeError('Failed to fetch'); });
+  await failsWith(API.todo(), 'network');
+  assert.equal(calls.length, 2);
+  calls = serve(() => json({ errors: [] }, { status: 500 }));
+  await failsWith(API.todo(), 'server');
+  assert.equal(calls.length, 1, '500 不重试');
+});
+
+test('正文卡住也会超时', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    serve((url, n, { signal }) => new Response(new ReadableStream({
+      start(controller) { signal.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError'))); },
+    })));
+    const pending = failsWith(API.todo(), 'network');
+    await new Promise((resolve) => { setImmediate(resolve); });
+    mock.timers.tick(45000);
+    await pending;
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('退出登录：没回来的请求全部取消，之后不再发新的', async () => {
+  const calls = serve((url, n, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  }));
+  const pending = failsWith(API.todo(), 'aborted');
+  API.clearConfig();
+  API.cancelAll();
+  await pending;
+  await failsWith(API.todo(), 'aborted');
+  assert.equal(calls.length, 1);
+});
+
+test('翻页：沿着 Link 往下取，地址改回走代理，令牌不会发到别的域名', async () => {
+  const hosts = new Set();
+  globalThis.fetch = async (input) => {
+    const url = new URL(input, 'https://site.example.com');
+    hosts.add(url.host);
+    const page = Number(url.searchParams.get('page') || 1);
+    return json([{ id: page }], page < 3 ? { Link: `<https://canvas.example.edu/api/v1/courses/1/assignments?page=${page + 1}&per_page=100>; rel="next"` } : {});
+  };
+  const list = await API.assignments(1);
+  assert.deepEqual(list.map((x) => x.id), [1, 2, 3]);
+  assert.equal(list.truncated, false);
+  assert.deepEqual([...hosts], ['site.example.com']);
+});
+
+test('公告：带上截止日期；一门课没权限时退回逐门取', async () => {
+  let calls = serve(() => json([{ id: 9 }]));
+  await API.allAnnouncements([1, 2], { start: '2026-07-01', end: '2026-08-20' });
+  assert.match(calls[0], /context_codes\[\]=course_1&context_codes\[\]=course_2&start_date=2026-07-01&end_date=2026-08-20/);
+
+  calls = serve((url) => (url.searchParams.getAll('context_codes[]').includes('course_2')
+    ? notAuthorized()
+    : json([{ id: Number(url.searchParams.get('context_codes[]').slice(7)) * 10 }])));
+  const list = await API.allAnnouncements([1, 2, 3], { start: '2026-07-01', end: '2026-08-20' });
+  assert.deepEqual(list.map((a) => a.id), [10, 30]);
+  assert.equal(calls.length, 4);
+
+  serve(notAuthorized);
+  await failsWith(API.allAnnouncements([1, 2], { start: '2026-07-01', end: '2026-08-20' }), 'forbidden');
+  calls = serve(() => new Response('Rate Limit Exceeded', { status: 403 }));
+  await failsWith(API.allAnnouncements([1, 2, 3], { start: '2026-07-01', end: '2026-08-20' }), 'rate');
+  assert.equal(calls.length, 1, '限流时不能再逐门去撞');
+});
+
+test('模块：Canvas 省略了条目就单独补取，补不到也不影响其他模块', async () => {
+  const calls = serve((url) => {
+    if (url.pathname.endsWith('/modules')) {
+      return json([
+        { id: 1, items_count: 1, items: [{ id: 11 }] },
+        { id: 2, items_count: 60 },
+        { id: 3, items_count: 70 },
+        { id: 4, items_count: 0 },
+      ]);
+    }
+    return url.pathname.endsWith('/2/items') ? json([{ id: 21 }, { id: 22 }]) : json({ errors: [] }, { status: 500 });
+  });
+  const list = await API.modules(7);
+  assert.deepEqual(list.map((m) => (m.items ? m.items.length : null)), [1, 2, null, null]);
+  assert.equal(calls.length, 3);
+});
