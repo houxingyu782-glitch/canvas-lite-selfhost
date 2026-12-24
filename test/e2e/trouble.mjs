@@ -66,7 +66,7 @@ export async function trouble(t) {
   t.ok(await t.appears(page, '.note-warn', '令牌 3 天后到期'), '「今天」也会提醒');
   await page.click('.note-warn a');
   await page.waitForSelector('#setup-form');
-  t.ok((await page.getAttribute('#setup-form a.btn', 'href')) === `${site.base}/profile/settings`, '有按钮直接去 Canvas 生成令牌的那一页');
+  t.ok((await page.getAttribute('#token-link:visible', 'href')) === `${site.base}/profile/settings`, '有按钮直达 Canvas 里生成令牌的那一页');
   const savedToken = () => page.evaluate(() => JSON.parse(localStorage.getItem('canvas-lite.config.v1')).token);
   await page.fill('#f-token', 'wrong-token-000000000000');
   await page.click('#setup-submit');

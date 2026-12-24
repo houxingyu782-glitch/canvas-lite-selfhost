@@ -25,7 +25,7 @@
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.5.1';
+  const VERSION = '2.6.0';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
@@ -743,6 +743,7 @@
     want.page = scroll ? scroll.page : 0;
     applyScroll();
     if (matched.view === setupView) {
+      syncTokenLink();
       $($('#f-base').value ? '#f-token' : '#f-base').focus({ preventScroll: true });
       return void prefillAddress();
     }
@@ -1002,12 +1003,12 @@
             <h2>${renewing ? '换新令牌' : '连接你的 Canvas'}</h2>
             ${state.setupNotice ? `<div class="note note-warn" role="alert">${icon('alert')}<span>${esc(state.setupNotice)}</span></div>` : ''}
             ${renewing ? '<div class="note"><span>现在的令牌还能用。新的验证通过以后才会换掉它，数据都还在。</span></div>' : ''}
-            ${config.baseUrl ? `<a class="btn btn-block" href="${esc(canvasHref('/profile/settings'))}" target="_blank" rel="noopener">${icon('external')} 去 Canvas 生成新令牌</a>` : ''}
             <label class="field">
               <span class="field-label">学校 Canvas 地址</span>
               <input class="input" id="f-base" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
                 placeholder="https://canvas.yourschool.edu" value="${esc(prefillBase)}" required>
             </label>
+            <a class="btn btn-block" id="token-link" target="_blank" rel="noopener" hidden>${icon('external')} 去 Canvas 生成令牌</a>
             <label class="field">
               <span class="field-label">个人访问令牌（API Token）</span>
               <span class="input-wrap">
@@ -1031,16 +1032,35 @@
           <details class="card help-card">
             <summary>怎么拿 API 令牌？</summary>
             <ol class="steps">
-              <li>浏览器登录学校 Canvas，左上角 <b>Account（账户）</b> → <b>Settings（设置）</b>。</li>
+              <li>点上面的「去 Canvas 生成令牌」。没有这个按钮的话，用浏览器登录学校 Canvas，左上角 <b>Account（账户）</b> → <b>Settings（设置）</b>。</li>
               <li>往下找到 <b>Approved Integrations（已批准的集成）</b>，点 <b>+ New Access Token</b>。</li>
               <li>用途随便填（如 <code>Canvas Lite</code>）。<b>Expiration date（过期日期）</b>选能选的最晚一天：Canvas 现在规定学生的令牌最长 30 天，到期再来生成一个。</li>
               <li>点 <b>Generate Token</b>，复制那一长串字符，粘贴到上面。</li>
             </ol>
-            <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。那个按钮找不到或者点不了，是学校不让学生自己生成，要问学校 IT。</p>
+            <p class="field-hint">令牌等同于密码，别发给别人。想撤销时回到同一页面点 <b>Delete</b>。<b>+ New Access Token</b> 找不到或者点不了，是学校不让学生自己生成，要问学校 IT。</p>
           </details>
         </section>
       </div>`,
     };
+  }
+
+  /** 登录页里填的学校地址；还没填、不像网址就是空的 */
+  function schoolAddress() {
+    try {
+      const { protocol, hostname, origin } = new URL(API.normalizeBaseUrl($('#f-base').value));
+      return /^https?:$/.test(protocol) && hostname.includes('.') ? origin : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 学校地址填好了，就给一个直达「生成令牌」那一页的按钮。
+   *  登录链接带来的地址不给：万一是假冒的学校，点过去会被骗走 Canvas 密码 */
+  function syncTokenLink() {
+    const link = $('#token-link');
+    const address = schoolAddress();
+    link.hidden = !address || address === (state.prefill || {}).base;
+    link.href = `${address}/profile/settings`;
   }
 
   /** 站点配好了学校的话，地址不用用户自己填 */
@@ -1049,6 +1069,7 @@
     const input = $('#f-base');
     if (!address || !input || input.value) return;
     input.value = address;
+    syncTokenLink();
     if (document.activeElement === input) $('#f-token').focus({ preventScroll: true });
   }
 
@@ -1057,7 +1078,7 @@
     const tokenInput = $('#f-token');
     const errorEl = $('#setup-error');
     const submit = $('#setup-submit');
-    const address = API.normalizeBaseUrl(baseInput.value);
+    const address = schoolAddress();
     const token = tokenInput.value.trim();
 
     const fail = (message, input) => {
@@ -1066,13 +1087,8 @@
       input.focus();
     };
     errorEl.hidden = true;
-    if (!address) return fail('请填写学校 Canvas 地址。', baseInput);
-    try {
-      const parsed = new URL(address);
-      if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname.includes('.')) throw new Error('bad');
-    } catch (e) {
-      return fail('地址看起来不对，应该形如 https://canvas.yourschool.edu。', baseInput);
-    }
+    if (!baseInput.value.trim()) return fail('请填写学校 Canvas 地址。', baseInput);
+    if (!address) return fail('地址看起来不对，应该形如 https://canvas.yourschool.edu。', baseInput);
     if (!token) return fail('请粘贴 API 令牌。', tokenInput);
     if (token.length < 20) return fail('令牌好像太短了，请确认复制完整。', tokenInput);
     if (/[^\x21-\x7e]/.test(token)) return fail('令牌里混进了空格或中文字符，请重新复制一次。', tokenInput);
@@ -2675,6 +2691,7 @@
 
   document.addEventListener('input', (event) => {
     if (event.target.id === 'palette-input') runSearch();
+    else if (event.target.id === 'f-base') syncTokenLink();
     else if (event.target.id === 'course-search') {
       state.courseFilter = event.target.value;
       paintBase();

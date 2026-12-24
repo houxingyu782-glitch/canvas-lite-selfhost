@@ -11,6 +11,7 @@ export async function login(t) {
   await page.goto(`${site.app}/?base=${encodeURIComponent(site.base)}`);
   await page.waitForSelector('#setup-form');
   t.ok((await page.inputValue('#f-base')) === site.base, '登录链接可以预填学校地址');
+  t.ok(await page.locator('#token-link').isHidden(), '链接带来的地址不给直达按钮：可能是假冒的学校');
   t.ok(await page.locator('.advanced[open]').count() === 0, '平时代理地址收着');
   await page.goto(`${site.app}/?base=${encodeURIComponent(site.base)}&proxy=https://proxy.example.com/`);
   await page.waitForSelector('#setup-form');
@@ -41,4 +42,10 @@ export async function login(t) {
   await visitor.goto(`${own.app}/`);
   t.ok(await t.becomes(visitor, () => document.querySelector('#f-base')?.value === 'https://canvas.example.edu'), '登录页自动填好学校地址');
   t.ok(await t.becomes(visitor, () => document.activeElement?.id === 'f-token'), '光标直接停在令牌框里');
+  const tokenLink = () => visitor.locator('#token-link:visible').getAttribute('href', { timeout: 1000 }).catch(() => null);
+  t.ok((await tokenLink()) === 'https://canvas.example.edu/profile/settings', '有按钮直达 Canvas 里生成令牌的那一页');
+  await visitor.fill('#f-base', 'canvas');
+  t.ok((await tokenLink()) === null, '地址没填完整就先不给');
+  await visitor.fill('#f-base', 'other.example.edu/courses/1?x=2');
+  t.ok((await tokenLink()) === 'https://other.example.edu/profile/settings', '改了地址，按钮跟着变');
 }
