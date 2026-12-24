@@ -1148,6 +1148,16 @@ html.no-chrome .app { margin: 0 !important; padding: 0 !important; }
 @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.98); } }
 @keyframes up { from { transform: translateY(100%); } }
 
+/* 系统开了「高对比度」：浏览器把背景色都去掉。靠颜色块表示的东西保住原来的颜色，选中的加个框 */
+@media (forced-colors: active) {
+  .dot, .ctag::before, .ar-bar, .wd-dots i, .mini-dot, .course-tile::before, .tabs a.on::after, .row.is-active::after,
+  .bar, .bar > span, .gc-bar, .gc-bar span, .gc-legend i, .gg-bar, .gg-bar span,
+  .switch input, .switch input::after, .badge { forced-color-adjust: none; }
+  .tabbar a.active .tab-ico, .sb-nav a.active, .sb-courses a[aria-current="true"], .sheet-list .row[aria-current="true"],
+  .filter.on, .seg-btn.on, .wd.is-today, .pr-item.on { outline: 2px solid; outline-offset: -2px; }
+  .chip { outline: 1px solid; outline-offset: -1px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }

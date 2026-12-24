@@ -520,8 +520,10 @@
     return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : '—';
   }
 
+  /** 满分多少。0 不写成「0 分」：和得分放在一起，看着像得了 0 分 */
   function pointsText(points) {
-    return points == null ? '不计分' : `${formatScore(points)} 分`;
+    if (points == null) return '不计分';
+    return Number(points) === 0 ? '没有分值' : `${formatScore(points)} 分`;
   }
 
   /** 占比、得分率：看个大概，10 以上写一位小数。能决定过没过线的分数用 formatScore */
