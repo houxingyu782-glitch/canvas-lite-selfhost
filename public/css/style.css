@@ -1094,6 +1094,8 @@ html.no-chrome .app { margin: 0 !important; padding: 0 !important; }
 .setup-form-wrap { display: grid; gap: 14px; }
 .setup-form { display: grid; gap: 16px; padding: 20px; }
 .setup-form h2 { font-size: 18px; }
+.setup-form .note { margin: 0; }
+.setup-cancel { justify-self: center; }
 @media (min-width: 900px) {
   .setup {
     max-width: 1040px;

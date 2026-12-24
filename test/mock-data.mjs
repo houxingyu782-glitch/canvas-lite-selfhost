@@ -153,8 +153,8 @@ export function basicData() {
     },
     // 自己生成的令牌。不写这一项 = 学校不让查
     tokens: [
-      { id: 61, purpose: 'Canvas Lite', app_name: 'User-Generated', token_hint: 'test-', created_at: at(-20), expires_at: at(100), workflow_state: 'active' },
-      { id: 60, purpose: '以前的', app_name: 'User-Generated', token_hint: 'old-1', created_at: at(-200), expires_at: at(-80), workflow_state: 'active' },
+      { id: 61, purpose: 'Canvas Lite', app_name: 'User-Generated', token_hint: 'test-', created_at: at(-5), expires_at: at(25), workflow_state: 'active' },
+      { id: 60, purpose: '以前的', app_name: 'User-Generated', token_hint: 'old-1', created_at: at(-40), expires_at: at(-10), workflow_state: 'active' },
     ],
     courses: [
       course(101, 'CS 101: Introduction to Programming', 'CS 101', { is_favorite: true, apply_assignment_group_weights: true, ...student(87.5, 'A-') }),
