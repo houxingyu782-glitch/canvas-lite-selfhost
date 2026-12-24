@@ -38,6 +38,8 @@ export async function messy(t) {
   t.ok(await page.locator('.course-tile').count() === 3, '还没开放的课不列出来');
   t.ok((await t.text(page, '#app')).includes('另有 1 门课'), '但会说明还有 1 门');
   t.ok((await t.text(page, '.course-tile[href="#/course/201"]')).includes('Introduction to Thermal Engineering'), '课程名里连着两个代码也能拆对');
+  t.ok((await t.text(page, '.course-tile[href="#/course/201"] .ct-grade')) === '84.96%', '84.96 分照实写，不凑成 85');
+  t.ok((await t.text(page, '.course-tile[href="#/course/202"] .ct-grade')) === 'HD', '只给等级的课写等级，不说「暂无成绩」');
 
   t.step('模块');
   await open('#/course/201?tab=modules', '.module');
@@ -59,6 +61,12 @@ export async function messy(t) {
   t.ok(await page.evaluate(() => !!(document.querySelector('#panel .detail-desc').compareDocumentPosition(document.querySelector('#panel .rubric-list')) & Node.DOCUMENT_POSITION_FOLLOWING)), '没评分的作业先写要求，再列评分标准');
   t.ok(await page.locator('#panel .detail-desc :is(script, [onclick])').count() === 0, '作业说明里的脚本和 onclick 都去掉了');
   t.ok((await t.text(page, '#panel .comment-list')).includes('<img src=x') && await page.locator('#panel .comment-list img').count() === 0, '评语按纯文字显示，里面的 HTML 不生效');
+
+  t.step('没有空格的长网址、长文件名');
+  for (const [hash, selector] of [['#/home', '.page-today .agenda'], ['#/course/201?tab=modules', '.module'], ['#/course/201?tab=grades', '.grade-item']]) {
+    await open(hash, selector);
+    t.ok(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth), `${hash} 没有被撑宽`);
+  }
 
   t.step('设置');
   await open('#/me', '.profile-card');

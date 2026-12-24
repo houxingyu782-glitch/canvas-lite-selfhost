@@ -260,7 +260,7 @@
     for (let page = 0; next && page < maxPages; page += 1) {
       const res = await request(next, page === 0 ? { per_page: perPage, ...query } : undefined);
       if (!Array.isArray(res.data)) throw new ApiError('Canvas 返回的数据格式不对，请稍后再试。', { kind: 'badresponse' });
-      collected.push(...res.data);
+      collected.push(...res.data.filter((x) => x != null));
       if (!res.next) { next = null; break; }
       // Link 里是 Canvas 的绝对地址，只留路径：该走代理的继续走代理，令牌也不会发到别的域名
       const url = new URL(res.next, canvasOrigin() || undefined);

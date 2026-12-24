@@ -39,6 +39,9 @@
 
   const pad = (n) => String(n).padStart(2, '0');
 
+  /** Canvas 的列表偶尔缺着、混着空值；不管哪种都当成「没有这一项」，别让整页崩掉 */
+  const present = (list) => (Array.isArray(list) ? list.filter((x) => x != null) : []);
+
   function dayKey(d) {
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
   }
@@ -243,7 +246,7 @@
   }
 
   function courseGrade(course) {
-    const enrollments = (course && course.enrollments) || [];
+    const enrollments = present(course && course.enrollments);
     const e = enrollments.find((x) => x.type === 'student' || x.role === 'StudentEnrollment') || enrollments[0];
     if (!e) return { score: null, grade: null };
     const score = e.computed_current_score != null ? e.computed_current_score : (e.grades ? e.grades.current_score : null);
@@ -486,16 +489,17 @@
 
   /* ---------- 数字与文件 ---------- */
 
+  /** 分数最多写两位小数，和 Canvas 一样。只写一位的话 84.96 会变成 85.0，看着像过了线 */
   function formatScore(score) {
-    if (score == null) return '—';
-    return Number(score) % 1 === 0 ? String(Number(score)) : Number(score).toFixed(1);
+    const n = score == null || score === '' ? NaN : Number(score);
+    return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : '—';
   }
 
   function pointsText(points) {
-    if (points == null) return '不计分';
-    return `${Number(points) % 1 === 0 ? Number(points) : Number(points).toFixed(1)} 分`;
+    return points == null ? '不计分' : `${formatScore(points)} 分`;
   }
 
+  /** 占比、得分率：看个大概，10 以上写一位小数。能决定过没过线的分数用 formatScore */
   function fmtPct(value) {
     if (value == null || !Number.isFinite(value)) return '—';
     const text = Math.abs(value) >= 10 ? value.toFixed(1) : value.toFixed(2);
@@ -531,6 +535,7 @@
   global.CanvasLogic = {
     DAY,
     HOUR,
+    present,
     parseDate,
     addDays,
     startOfDay,

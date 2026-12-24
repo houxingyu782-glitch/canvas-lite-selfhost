@@ -187,6 +187,16 @@ test('课程：被日期限制的不列，标题和代码能拆开', () => {
   assert.deepEqual(L.splitCourseTitle({ name: 'CS 101: Intro', course_code: 'CS 101' }), { code: 'CS 101', name: 'Intro' });
 });
 
+test('分数写到两位小数，和 Canvas 一样，不会凑成整数', () => {
+  assert.deepEqual([84.96, 8.25, 87.5, 90, 0, '12', 71.346, null, '', 'x'].map(L.formatScore), ['84.96', '8.25', '87.5', '90', '0', '12', '71.35', '—', '—', '—']);
+  assert.deepEqual([12.75, 100, null].map(L.pointsText), ['12.75 分', '100 分', '不计分']);
+});
+
+test('列表里混进空值，不影响别的', () => {
+  assert.deepEqual(L.courseGrade({ enrollments: [null, { type: 'student', computed_current_score: 80 }] }), { score: 80, grade: null });
+  assert.deepEqual([L.present(null), L.present([1, null, 2, undefined])], [[], [1, 2]]);
+});
+
 test('百分比和文件说明', () => {
   assert.deepEqual([100, 86, 23.25, 0, 9.256, null].map(L.fmtPct), ['100', '86', '23.3', '0', '9.26', '—']);
   assert.equal(L.formatFileMeta({ filename: 'a.pdf', size: 2.5 * 1024 * 1024 }), 'PDF 文档 · 2.5 MB');
