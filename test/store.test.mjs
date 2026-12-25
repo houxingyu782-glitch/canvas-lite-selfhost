@@ -58,7 +58,28 @@ test('第一次读：先说在加载，拿到后通知；没过期不重复取',
   await settle();
   assert.deepEqual(store.use(s), { data: [1], at: START, error: null, loading: false, refreshing: false });
   assert.deepEqual(changed, ['todo']);
-  assert.equal(s.calls, 1);
+  mock.timers.tick(MINUTE);
+  assert.equal(store.use(s, { renew: true }).refreshing, false, '重新进页面时，还没过期的也不重复取');
+  mock.timers.tick(1);
+  assert.equal(store.use(s).refreshing, false, '过期了，但只是重画，不去取');
+  assert.equal(store.use(s, { renew: true }).refreshing, true);
+  await settle();
+  assert.equal(s.calls, 2);
+});
+
+test('同一份正在取：点刷新、预取都等那一个，不再多发请求', async () => {
+  const store = createStore({ storage: fakeStorage() });
+  let release;
+  const s = source('todo', [['旧'], () => new Promise((resolve) => { release = () => resolve(['新']); })]);
+  store.use(s);
+  await settle();
+  const both = Promise.all([store.refresh([s]), store.refresh([s]), store.prefetch(s, -1)]);
+  await settle();
+  assert.equal(s.calls, 2);
+  assert.deepEqual([store.status('todo').loading, store.status('todo').refreshing], [false, true], '手上有旧的，不算「加载中」');
+  release();
+  assert.deepEqual((await both).slice(0, 2), [true, true]);
+  assert.deepEqual(store.peek('todo'), ['新']);
 });
 
 test('过期了：先给旧的，后台更新；重启后还在，而且只解析用到的那份', async () => {
@@ -68,6 +89,8 @@ test('过期了：先给旧的，后台更新；重启后还在，而且只解�
   first.use(s);
   await settle();
   storage.map.set('canvas-lite.data.broken', '123|{坏掉的 JSON');
+  storage.map.set('canvas-lite.data.odd', '123');
+  storage.map.set('canvas-lite.data.no-time', 'x|[1]');
   storage.map.set('别的东西', '不是缓存');
 
   const store = createStore({ storage });
@@ -77,7 +100,9 @@ test('过期了：先给旧的，后台更新；重启后还在，而且只解�
   assert.deepEqual(store.use(s, { renew: true }).data, ['旧']);
   await settle();
   assert.deepEqual(store.status('todo'), { data: ['新'], at: START + 2 * MINUTE, error: null, loading: false, refreshing: false });
-  assert.equal(store.peek('broken'), undefined);
+  assert.deepEqual([store.peek('broken'), store.peek('odd')], [undefined, undefined]);
+  assert.deepEqual([store.status('no-time').data, store.status('no-time').at], [[1], 0], '时间写坏了当成很久以前');
+  assert.equal(store.peek('no-time'), store.peek('no-time'), '只解析一次');
 });
 
 test('刷新失败：继续用旧数据，但带上失败原因和旧数据的时间', async () => {
@@ -109,6 +134,15 @@ test('从没拿到过又失败：没有数据、有原因；网络恢复后马�
   assert.equal(store.use(s).loading, true);
   await settle();
   assert.deepEqual(store.peek('todo'), ['好了']);
+  // 没有网络恢复的消息，就隔一分钟再试
+  const other = source('planner', [fail('server')]);
+  store.use(other);
+  await settle();
+  mock.timers.tick(MINUTE - 1);
+  store.use(other);
+  assert.equal(store.status('planner').refreshing, false);
+  mock.timers.tick(1);
+  assert.equal(store.use(other).refreshing, true);
 });
 
 test('没权限的：5 分钟内不重复去问，点刷新除外', async () => {
@@ -122,18 +156,75 @@ test('没权限的：5 分钟内不重复去问，点刷新除外', async () => 
   assert.equal(s.calls, 1);
   await store.refresh([s]);
   assert.equal(s.calls, 2);
-  mock.timers.tick(6 * MINUTE);
+  store.forgiveNetwork();
+  assert.equal(store.use(s).loading, false, '网络恢复和有没有权限没关系');
+  mock.timers.tick(5 * MINUTE);
   assert.equal(store.use(s).loading, true);
+  // 被删掉的内容也一样；预取过了 5 分钟会再试
+  const gone = source('page:1', [fail('notfound')]);
+  await store.prefetch(gone);
+  store.use(gone, { renew: true });
+  await settle();
+  assert.equal(gone.calls, 1);
+  mock.timers.tick(5 * MINUTE);
+  await store.prefetch(gone);
+  assert.equal(gone.calls, 2);
+  store.put('page:1', { title: '又有了' });
+  assert.equal(store.status('page:1').error, null);
 });
 
 test('令牌失效会单独通知；请求被取消不算失败', async () => {
   const errors = [];
-  const store = createStore({ storage: fakeStorage(), onAuthError: (e) => errors.push(e.kind) });
+  const changed = [];
+  const store = createStore({ storage: fakeStorage(), onAuthError: (e) => errors.push(e.kind), onChange: (key) => changed.push(key) });
   store.use(source('a', [fail('auth')]));
   store.use(source('b', [fail('aborted')]));
+  ['network', 'forbidden', 'server'].forEach((kind) => store.use(source(kind, [fail(kind)])));
   await settle();
-  assert.deepEqual(errors, ['auth']);
+  assert.deepEqual(errors, ['auth'], '别的失败不能把人踢出去');
+  assert.deepEqual(changed, ['a', 'network', 'forbidden', 'server'], '被取消的不用重画');
   assert.equal(store.status('b').error, null);
+  assert.equal(await store.refresh([source('c', [fail('aborted')])]), false, '被取消的不能说成更新好了');
+});
+
+test('别的标签页换了账号：内存里的都忘掉，失败过的也重新试', async () => {
+  const storage = fakeStorage(80); // 每条 36 个字符，放得下两条
+  const store = createStore({ storage });
+  store.put('x', 1);
+  const s = source('todo', [fail('forbidden'), ['新账号']]);
+  store.use(s);
+  await settle();
+  // 那边清空了，又存进来两条
+  storage.map.clear();
+  storage.map.set('canvas-lite.data.b', `${START - 1}|"${'x'.repeat(20)}"`);
+  storage.map.set('canvas-lite.data.a', `${START - 2}|"${'x'.repeat(20)}"`);
+  store.reset();
+  assert.equal(store.peek('x'), undefined);
+  store.use(s);
+  await settle();
+  assert.deepEqual(store.peek('todo'), ['新账号']);
+  assert.equal(store.peek('b'), 'x'.repeat(20));
+  mock.timers.tick(MINUTE);
+  store.put('c', 'x'.repeat(20));
+  assert.deepEqual(Array.from(storage.map.keys()).sort(), ['canvas-lite.data.c', 'canvas-lite.data.todo'], '满了照样认得那边存的，从最旧的开始让位');
+});
+
+test('重新打开应用：以前存的按时间排，先删最旧的；别的网站数据不碰也不算', async () => {
+  const storage = fakeStorage();
+  storage.map.set('别的东西', 'z'.repeat(500));
+  storage.map.set('canvas-lite.data.new', `${START - 1000}|"${'x'.repeat(20)}"`);
+  storage.map.set('canvas-lite.data.old', `${START - 2000}|"${'x'.repeat(20)}"`);
+  const store = createStore({ storage, limit: 72 }); // 正好放得下两条
+  const fresh = source('new', [['不该来取']]);
+  await store.prefetch(fresh);
+  assert.equal(fresh.calls, 0, '上次存的还新，预取跳过');
+  store.put('c', 'x'.repeat(20));
+  assert.deepEqual(Array.from(storage.map.keys()).sort(), ['canvas-lite.data.c', 'canvas-lite.data.new', '别的东西']);
+  mock.timers.tick(1000);
+  store.put('c', 'y'.repeat(20));
+  assert.deepEqual(Array.from(storage.map.keys()).sort(), ['canvas-lite.data.c', 'canvas-lite.data.new', '别的东西'], '更新同一份，不会把别的挤掉');
+  store.clear();
+  assert.deepEqual(Array.from(storage.map.keys()), ['别的东西']);
 });
 
 test('退出登录后，之前发出去的请求回来也不写回', async () => {
@@ -197,6 +288,10 @@ test('存满时先删别的，打开应用就要用的那几份留到最后', ()
   assert.equal(store.peek('z').length, 20);
   store.put('a', 'x'.repeat(60));
   assert.equal(names(), 'a', '要留的几份之间还是先删旧的');
+  store.put('a', 'x'.repeat(20));
+  put('w');
+  store.put('b', 'x'.repeat(60));
+  assert.equal(names(), 'b', '先删不用留的，还不够再删要留的');
 
   const small = fakeStorage(80); // 浏览器给的空间比预期小时也一样
   const tight = createStore({ storage: small, keep: ['a'] });
@@ -214,6 +309,9 @@ test('localStorage 完全不能用时也能跑', async () => {
   store.use(source('todo', [[1]]));
   await settle();
   assert.deepEqual(store.peek('todo'), [1]);
+  const s = source('todo', [[2]]);
+  await store.prefetch(s);
+  assert.equal(s.calls, 0, '内存里有刚取的，预取跳过');
   store.clear();
   assert.equal(store.peek('todo'), undefined);
 });

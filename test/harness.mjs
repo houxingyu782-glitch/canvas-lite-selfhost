@@ -132,7 +132,8 @@ export async function runScenarios(scenarios, options = {}) {
   await fs.mkdir(SHOTS, { recursive: true });
   // 上次出错时拍的已经过时了，留着会误导人
   for (const file of await fs.readdir(SHOTS)) if (file.startsWith('出错-')) await fs.rm(path.join(SHOTS, file));
-  const browser = await launchChromium(options);
+  // 测试只和本机说话。不走系统代理：点外部链接时浏览器会提前去连，别让它真的连出去
+  const browser = await launchChromium({ ...options, args: ['--no-proxy-server'] });
   const queue = Object.entries(scenarios);
   const all = [];
   const worker = async () => {

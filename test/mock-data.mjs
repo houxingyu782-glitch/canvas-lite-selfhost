@@ -378,6 +378,7 @@ export function messyData() {
       points_possible: 0,
       grading_type: 'pass_fail',
       submission_types: ['online_quiz'],
+      quiz_id: 31,
       html_url: '{BASE}/courses/201/assignments/8005',
       submission: submission({ id: 9805, workflow_state: 'graded', submitted_at: at(-21, 10), graded_at: at(-21, 10), score: 0, grade: 'complete' }),
     },
@@ -389,6 +390,7 @@ export function messyData() {
       due_at: at(6, 17),
       points_possible: 5,
       submission_types: ['discussion_topic'],
+      discussion_topic: { id: 7301, title: 'Week 5 Discussion' },
       html_url: '{BASE}/courses/201/assignments/8006',
       submission: submission({ id: 9806 }),
     },
@@ -449,16 +451,20 @@ export function messyData() {
     },
     modules: {
       201: [
-        { id: 401, name: 'Unit outline', items: [
-          { id: 40, title: 'AMME2262_AMME9262_Unit_of_Study_Outline_Semester_2_2026_final_v3_REVISED.pdf', type: 'File', content_id: 599, html_url: '{BASE}/courses/201/modules/items/40' },
-          { id: 41, title: '课程大纲', type: 'Page', page_url: 'outline', html_url: '{BASE}/courses/201/modules/items/41' },
-          { id: 42, title: 'Week 5 Discussion', type: 'Discussion', content_id: 7301, html_url: '{BASE}/courses/201/modules/items/42' },
+        { id: 401, name: 'Unit outline', state: 'started', items: [
+          { id: 40, title: 'AMME2262_AMME9262_Unit_of_Study_Outline_Semester_2_2026_final_v3_REVISED.pdf', type: 'File', content_id: 599, html_url: '{BASE}/courses/201/modules/items/40', completion_requirement: { type: 'must_view', completed: true } },
+          { id: 41, title: '课程大纲', type: 'Page', page_url: 'outline', html_url: '{BASE}/courses/201/modules/items/41', completion_requirement: { type: 'must_view', completed: false } },
+          { id: 42, title: 'Week 5 Discussion', type: 'Discussion', content_id: 7301, html_url: '{BASE}/courses/201/modules/items/42', completion_requirement: { type: 'must_contribute', completed: false } },
           { id: 43, title: '自我介绍', type: 'Discussion', content_id: 7302, html_url: '{BASE}/courses/201/modules/items/43' },
+          { id: 44, title: 'Safety Induction', type: 'Quiz', content_id: 31, html_url: '{BASE}/courses/201/modules/items/44', completion_requirement: { type: 'min_score', min_score: 10, completed: true } },
+          { id: 45, title: 'Design Report 1', type: 'Assignment', content_id: 8002, html_url: '{BASE}/courses/201/modules/items/45', completion_requirement: { type: 'must_submit', completed: false } },
         ] },
         {
           id: 402,
           name: '全部讲义',
           bulky: true,
+          state: 'locked',
+          prerequisite_module_ids: [401],
           items: Array.from({ length: 24 }, (_, i) => ({ id: 500 + i, title: `Lecture ${i + 1} slides`, type: 'File', content_id: 600 + i, html_url: `{BASE}/courses/201/modules/items/${500 + i}` })),
         },
       ],
@@ -468,6 +474,12 @@ export function messyData() {
       event(6101, 1, 10),
       event(6102, 8, 10, { location_name: `Zoom：https://uni-example.zoom.us/j/81234567890?pwd=${'QWxhZGRpbjpvcGVu'.repeat(4)} 密码 246810` }),
       event(6103, 3, 0, { title: '校历：停课复习周', all_day: true, all_day_date: dateOf(3), end_at: null, location_name: null }),
+      // 从 Canvas 里排的 Zoom 课：地点空着，整段邀请写在说明里
+      event(6104, 9, 15, {
+        title: 'Consultation',
+        location_name: '',
+        description: '<p>Tutor Lee is inviting you to a scheduled Zoom meeting.</p><p>Join Zoom Meeting<br><a href="https://uni-example.zoom.us/j/99887766554?pwd=abc.1&amp;from=addon" target="_blank">https://uni-example.zoom.us/j/99887766554?pwd=abc.1&amp;from=addon</a></p><p>Find your local number: https://uni-example.zoom.us/u/aBcDeF</p>',
+      }),
       ...[assignments[0], assignments[1]].map((a) => ({
         plannable_type: 'assignment',
         plannable_id: a.id,

@@ -193,7 +193,7 @@ function serveStatic(req, res, url, dir, pageHeaders) {
     'content-length': data.length,
     'cache-control': 'no-cache',
   });
-  res.end(req.method === 'HEAD' ? undefined : data);
+  res.end(data); // HEAD 请求 Node 自己会省掉正文
 }
 
 /* ---------- 服务 ---------- */
@@ -252,16 +252,17 @@ export function createLocalServer({ canvasHost = '', allowInsecureLocal = false,
 }
 
 function main() {
-  const port = Number(process.env.PORT || 8787);
+  const wanted = Number(process.env.PORT || 8787); // 0 表示随便找一个空闲的
   const host = process.env.HOST || '127.0.0.1';
   const canvasHost = (process.env.CANVAS_HOST || '').trim();
   const log = (text) => console.log(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${text}`);
 
   const server = createLocalServer({ canvasHost, allowInsecureLocal: process.env.ALLOW_INSECURE_LOCAL === '1', log });
-  server.listen(port, host, () => {
+  server.listen(wanted, host, () => {
+    const { port } = server.address();
     console.log(`\n  Canvas Lite 已启动\n  本机打开：http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`);
     if (host === '0.0.0.0') {
-      Object.values(os.networkInterfaces()).flat().filter((item) => item && item.family === 'IPv4' && !item.internal)
+      Object.values(os.networkInterfaces()).flat().filter((item) => item.family === 'IPv4' && !item.internal)
         .forEach((item) => console.log(`  同一 Wi-Fi 下：http://${item.address}:${port}`));
     }
     console.log(canvasHost ? '' : '\n  提示：在网页里填写学校 Canvas 地址即可，无需重启。\n');
@@ -270,7 +271,7 @@ function main() {
     if (target) cachedLookup(target.host, { all: true }, (err) => { if (err) log(`DNS 预解析失败 ${target.host}：${err.message}`); });
   });
   server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') console.error(`端口 ${port} 已被占用，换一个：PORT=8788 node server/server.mjs`);
+    if (err.code === 'EADDRINUSE') console.error(`端口 ${wanted} 已被占用，换一个：PORT=${wanted + 1} node server/server.mjs`);
     else console.error(err);
     process.exit(1);
   });

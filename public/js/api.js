@@ -17,12 +17,10 @@
   /** kind：auth 令牌失效 · forbidden 没权限看这一项 · notfound 找不到 · rate 限流 · server Canvas 出错 ·
    *        network 连不上 · badresponse 返回的不是数据 · aborted 已取消 · http 其他 */
   class ApiError extends Error {
-    constructor(message, options = {}) {
+    constructor(kind, message) {
       super(message);
       this.name = 'ApiError';
-      this.status = options.status || 0;
-      this.kind = options.kind || 'http';
-      this.detail = options.detail || '';
+      this.kind = kind;
     }
   }
 
@@ -92,17 +90,11 @@
     return originMemo.origin;
   }
 
-  function buildUrl(path, query, { proxyUrl } = config) {
-    const clean = path.startsWith('/') ? path : '/' + path;
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query || {})) {
-      if (value === undefined || value === null || value === '') continue;
-      if (Array.isArray(value)) value.forEach((v) => params.append(key, String(v)));
-      else params.append(key, String(value));
-    }
-    const qs = params.toString();
-    // 本地服务和 Cloudflare Pages 都自带同源代理，写相对地址就行；另外填了代理地址的走那边
-    return proxyUrl + clean + (qs ? (clean.includes('?') ? '&' : '?') + qs : '');
+  /** query 的值可以是一个，也可以是一串（写成 include[]=a&include[]=b）。
+   *  本地服务和 Cloudflare Pages 都自带同源代理，写相对地址就行；另外填了代理地址的走那边 */
+  function buildUrl(path, query, { proxyUrl }) {
+    const pairs = Object.entries(query || {}).flatMap(([key, value]) => [].concat(value).map((v) => [key, v]));
+    return proxyUrl + path + (pairs.length ? `?${new URLSearchParams(pairs)}` : '');
   }
 
   /* ---------------- 发请求 ---------------- */
@@ -127,16 +119,15 @@
     return Date.now() - rate.limitedAt < 5 * 60000 || (rate.remaining != null && rate.remaining < 150);
   }
 
-  /** 发一次请求，返回 { status, ok, headers, text }；连不上、超时、被取消都抛 ApiError */
-  async function send(url, { baseUrl, token, proxyUrl } = config) {
+  /** 发一次请求，返回 { status, ok, headers, text }；连不上、超时、被取消（signal）都抛 ApiError */
+  async function send(url, { baseUrl, token, proxyUrl }, signal) {
     const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
     if (!proxyUrl) headers['X-Canvas-Host'] = baseUrl;
 
-    const { signal } = session;
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort);
+    signal.addEventListener('abort', abort);
     let timedOut = false;
     // 计时要管到正文收完：只等到响应头就停表的话，正文卡住时页面会一直转
     const timer = setTimeout(() => { timedOut = true; abort(); }, REQUEST_TIMEOUT);
@@ -145,9 +136,9 @@
       const text = await res.text();
       return { status: res.status, ok: res.ok, headers: res.headers, text };
     } catch (err) {
-      if (timedOut) throw new ApiError('Canvas 响应超时，可能是网络较慢，请再点一次重试。', { kind: 'network', detail: 'timeout' });
-      if (controller.signal.aborted) throw new ApiError('请求已取消', { kind: 'aborted' });
-      throw new ApiError('连不上 Canvas，请检查网络后重试。', { kind: 'network', detail: String((err && err.message) || err) });
+      if (timedOut) throw new ApiError('network', 'Canvas 响应超时，可能是网络较慢，请再点一次重试。');
+      if (signal.aborted) throw new ApiError('aborted', '请求已取消');
+      throw Object.assign(new ApiError('network', '连不上 Canvas，请检查网络后重试。'), { dropped: true });
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
@@ -158,14 +149,15 @@
 
   /** 连接断了、网关临时出错，马上再试一次多半就好；超时、限流和明确的拒绝不重试 */
   async function sendWithRetry(url, login) {
+    const { signal } = session; // 等着重试的时候退出登录了，第二次就不发了
     try {
-      const res = await send(url, login);
+      const res = await send(url, login, signal);
       if (res.status !== 502 && res.status !== 504) return res;
     } catch (err) {
-      if (err.kind !== 'network' || err.detail === 'timeout' || offline()) throw err;
+      if (!err.dropped || offline()) throw err;
     }
     await new Promise((resolve) => { setTimeout(resolve, RETRY_DELAY); });
-    return send(url, login);
+    return send(url, login, signal);
   }
 
   function parseJson(text) {
@@ -176,11 +168,10 @@
     }
   }
 
+  /** 报错的原话：{ errors: [{ message }] } 或 { message } */
   function serverMessage(text) {
-    const { data } = parseJson(text);
-    if (typeof data === 'string') return data;
-    const first = data && Array.isArray(data.errors) ? data.errors[0] : null;
-    return String((first && first.message) || (data && data.message) || '');
+    const { errors, message } = parseJson(text).data || {};
+    return String((Array.isArray(errors) && errors[0] && errors[0].message) || message || '');
   }
 
   const PROFILE_PATH = '/api/v1/users/self/profile';
@@ -189,7 +180,7 @@
   /** 401 说不清原因时，拿自己的资料试一次：能拿到就说明令牌没问题，只是那一项不让看 */
   function tokenStillWorks() {
     if (!probing) {
-      probing = send(buildUrl(PROFILE_PATH))
+      probing = send(buildUrl(PROFILE_PATH, null, config), config, session.signal)
         .then((res) => res.status !== 401, () => true) // 网络不通时不下结论，别误登出
         .finally(() => { probing = null; });
     }
@@ -221,28 +212,25 @@
     server: 'Canvas 服务器出错了，通常过一会儿就好。',
   };
 
+  /** 两个代理自己的报错是中文，直接给用户看；Canvas 的英文报错换成人话；没见过的情况带上原话，好查原因 */
   function httpError(status, text, kind) {
     const raw = serverMessage(text);
-    // 两个代理自己的报错是中文，直接给用户看；Canvas 的英文报错换成人话，原文留在 detail
-    const readable = /[\u4e00-\u9fff]/.test(raw);
-    return new ApiError(readable ? raw : FRIENDLY[kind] || `Canvas 返回 ${status}`, { status, kind, detail: readable ? '' : raw });
+    return new ApiError(kind, /[\u4e00-\u9fff]/.test(raw) ? raw : FRIENDLY[kind] || `Canvas 返回 ${status}${raw && `：${raw}`}`);
   }
 
-  function parseNextLink(linkHeader) {
-    if (!linkHeader) return null;
-    for (const part of String(linkHeader).split(',')) {
-      if (/rel="?next"?/.test(part)) {
-        const m = part.match(/<([^>]+)>/);
-        if (m) return m[1];
-      }
-    }
-    return null;
+  /** 下一页的地址。响应头 Link 长这样：<地址>; rel="current",<地址>; rel="next",…
+   *  只留路径：该走代理的继续走代理，令牌也不会发到别的域名 */
+  function nextPage(link) {
+    const [, url] = String(link).match(/<([^>]+)>; *rel="?next\b/) || [];
+    if (!url) return null;
+    const { pathname, search } = new URL(url, canvasOrigin());
+    return pathname + search;
   }
 
   /** login：用哪一套地址和令牌，一般就是现在登录着的 */
   async function request(path, query, login = config) {
     // 退出登录后，翻页翻到一半的请求到这里就停
-    if (!login.token) throw new ApiError('请求已取消', { kind: 'aborted' });
+    if (!login.token) throw new ApiError('aborted', '请求已取消');
     const res = await sendWithRetry(buildUrl(path, query, login), login);
 
     const remaining = Number.parseFloat(res.headers.get('X-Rate-Limit-Remaining'));
@@ -257,9 +245,9 @@
     const { ok, data } = parseJson(res.text);
     if (!ok) {
       // 200 却不是 JSON：多半是登录页，或者校园网、酒店 Wi-Fi 的认证页。当成「没有数据」会误导人
-      throw new ApiError('收到的不是 Canvas 数据。可能是当前网络要先登录认证（校园网、酒店 Wi-Fi），或者学校地址填错了。', { status: res.status, kind: 'badresponse' });
+      throw new ApiError('badresponse', '收到的不是 Canvas 数据。可能是当前网络要先登录认证（校园网、酒店 Wi-Fi），或者学校地址填错了。');
     }
-    return { data, next: parseNextLink(res.headers.get('Link')) };
+    return { data, next: nextPage(res.headers.get('Link')) };
   }
 
   const getOne = (path, query) => request(path, query).then((res) => res.data);
@@ -268,30 +256,26 @@
     const collected = [];
     let next = path;
     for (let page = 0; next && page < maxPages; page += 1) {
-      const res = await request(next, page === 0 ? { per_page: perPage, ...query } : undefined);
-      if (!Array.isArray(res.data)) throw new ApiError('Canvas 返回的数据格式不对，请稍后再试。', { kind: 'badresponse' });
+      const res = await request(next, page ? null : { per_page: perPage, ...query });
+      if (!Array.isArray(res.data)) throw new ApiError('badresponse', 'Canvas 返回的数据格式不对，请稍后再试。');
       collected.push(...res.data.filter((x) => x != null));
-      if (!res.next) { next = null; break; }
-      // Link 里是 Canvas 的绝对地址，只留路径：该走代理的继续走代理，令牌也不会发到别的域名
-      const url = new URL(res.next, canvasOrigin() || undefined);
-      next = url.pathname + url.search;
+      next = res.next;
     }
     Object.defineProperty(collected, 'truncated', { value: !!next, enumerable: false });
     return collected;
   }
 
   /** 这类失败换个接口也一样会失败，不用再退而求其次 */
-  const isFatal = (err) => ['auth', 'rate', 'network', 'aborted'].includes(err && err.kind);
+  const isFatal = (err) => ['auth', 'rate', 'network', 'aborted'].includes(err.kind);
 
   /* ---------------- 具体接口 ---------------- */
 
   /** 所有课程的公告一次取回：一个请求代替 N 门课 × 1 个请求。
    *  end 一定要写：不写的话 Canvas 只给 start 之后 28 天内的，最近的公告反而拿不到。 */
   async function allAnnouncements(courseIds, { start, end }) {
-    const all = courseIds || [];
-    if (!all.length) return [];
-    const allowed = all.filter((id) => !(Date.now() - refused.get(String(id)) < REFUSED_FOR));
-    const ids = allowed.length ? allowed : all;
+    if (!courseIds.length) return [];
+    const allowed = courseIds.filter((id) => !(Date.now() - refused.get(String(id)) < REFUSED_FOR));
+    const ids = allowed.length ? allowed : courseIds;
     const fetchFor = (list) => getAll('/api/v1/announcements', {
       perPage: 50,
       maxPages: 4,
@@ -324,8 +308,7 @@
     const base = `/api/v1/courses/${courseId}/modules`;
     const list = await getAll(base, { query: { 'include[]': 'items' } });
     // 条目很多的模块，Canvas 会省略 items，要单独再取一次；取不到就留空，界面上会说明
-    for (const m of list) {
-      if (!m || Array.isArray(m.items) || !(m.items_count > 0)) continue;
+    for (const m of list.filter((x) => !x.items && x.items_count > 0)) {
       try {
         m.items = await getAll(`${base}/${m.id}/items`);
       } catch (err) {
@@ -339,7 +322,7 @@
   /** 这个文件地址要登录 Canvas 才打得开吗：地址里没带钥匙（verifier）的就是。别的域名的都带着签名，不用 */
   function needsLogin(url) {
     try {
-      const { origin, searchParams } = new URL(url, canvasOrigin() || undefined);
+      const { origin, searchParams } = new URL(url, canvasOrigin());
       return origin === canvasOrigin() && !searchParams.has('verifier');
     } catch (e) {
       return false;
@@ -347,12 +330,12 @@
   }
 
   /** 临时签名的文件地址：不用登录 Canvas 也打得开，过一阵子失效 */
-  const signedUrl = async (fileId) => (await getOne(`/api/v1/files/${fileId}/public_url`) || {}).public_url || '';
+  const signedUrl = async (fileId) => (await getOne(`/api/v1/files/${fileId}/public_url`)).public_url || '';
 
   /** 文件信息。Canvas 说过要把下载地址里的钥匙去掉（2026 年改了几次日期，还没定），到时候换成临时签名的地址 */
   async function file(fileId) {
     const info = await getOne(`/api/v1/files/${fileId}`);
-    if (info && info.url && needsLogin(info.url)) {
+    if (info.url && needsLogin(info.url)) {
       const url = await signedUrl(fileId).catch(() => '');
       // Canvas 的文件服务器不加 download=1 就直接在浏览器里打开，PDF 会把应用这一页顶掉；签名不管这个参数
       const inline = /^https:\/\/[^/]+\.inscloudgate\.net\/[^?]*\?/.test(url) && !/[?&]download=/.test(url);
@@ -383,9 +366,9 @@
   /** 登录前拿这一套地址和令牌试一次，现在登录着的不受影响。
    *  地址填错时常常也会得到 200（学校主页之类），要确认拿到的真是自己的资料 */
   async function testConnection(login) {
-    const wrongAddress = () => new ApiError('在这个地址没有找到 Canvas，请检查学校 Canvas 地址。', { kind: 'badresponse' });
-    const { data } = await request(PROFILE_PATH, undefined, login).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
-    if (!data || typeof data !== 'object' || data.id == null) throw wrongAddress();
+    const wrongAddress = () => new ApiError('badresponse', '在这个地址没有找到 Canvas，请检查学校 Canvas 地址。');
+    const { data } = await request(PROFILE_PATH, null, login).catch((err) => { throw err.kind === 'notfound' ? wrongAddress() : err; });
+    if (!data || data.id == null) throw wrongAddress();
     return data;
   }
 
@@ -402,7 +385,6 @@
   global.CanvasAPI = {
     CONFIG_KEY,
     config,
-    ApiError,
     isConfigured,
     canvasOrigin,
     normalizeBaseUrl,
@@ -451,8 +433,7 @@
         perPage: 50,
         query: { 'include[]': ['assignments', 'submission'] },
       });
-      groups.flatMap((g) => g.assignments || []).forEach((a) => {
-        if (!a) return;
+      groups.flatMap((g) => g.assignments || []).filter(Boolean).forEach((a) => {
         delete a.description;
         delete a.rubric;
       });

@@ -1266,7 +1266,7 @@
       </div>`).join('')}</div>`;
   }
 
-  const TYPE_ICON = { 作业: 'pen', 测验: 'quiz', 讨论: 'chat', 日程: 'event', 公告: 'megaphone', 页面: 'page', 备忘: 'pen', 互评: 'chat', 事项: 'pen' };
+  const TYPE_ICON = { 作业: 'pen', 测验: 'quiz', 讨论: 'chat', 日程: 'event', 页面: 'page', 备忘: 'pen', 互评: 'chat', 事项: 'pen' };
 
   function agendaRow(item, now) {
     let time;
@@ -1601,11 +1601,11 @@
   const openModules = new Map();
   try { JSON.parse(sessionStorage.getItem(MODULES_KEY) || '[]').forEach(([id, open]) => openModules.set(id, open)); } catch (e) { /* 忽略 */ }
 
-  function modulesBody(course, { query, use, peek }) {
+  function modulesBody(course, { query, use }) {
     const res = use(DATA.modules(course.id));
+    use(DATA.assignments(course.id)); // 每一项的截止日期、交了没有，测验对应哪个作业，都要从这里看；取不到也不影响列出模块
     const focusId = query.get('module');
     const itemId = query.get('item');
-    peek(DATA.assignments(course.id)); // 测验要靠作业列表对应到站内页面
     return staleNote(res) + show(res, (modules) => {
       const list = modules.filter(Boolean);
       if (!list.length) return emptyState('layers', '还没有课程模块', '老师整理好资料后会出现在这里');
@@ -1618,14 +1618,20 @@
           const count = Array.isArray(m.items) ? present(m.items).filter((i) => String(i.type).toLowerCase() !== 'subheader').length : m.items_count || 0;
           const opens = parseDate(m.unlock_at);
           const locked = m.state === 'locked' ? (opens && opens > new Date() ? `${fmtDateTime(opens)} 开放` : '未开放') : '';
+          // 没有完成要求的模块 Canvas 也算「completed」，那种不用说
+          const finished = m.state === 'completed' && present(m.items).some((i) => i.completion_requirement);
+          const before = locked ? list.filter((x) => x.state !== 'completed' && present(m.prerequisite_module_ids).some((id) => String(id) === String(x.id))) : [];
           return `<details class="card module ${focus ? 'module-focus' : ''}" id="module-${esc(m.id)}" ${open ? 'open' : ''}>
             <summary>
               <span class="module-name">${esc(m.name || `模块 ${index + 1}`)}</span>
-              ${locked ? chip('muted', locked) : ''}
+              ${locked ? chip('muted', locked) : finished ? chip('ok', '已完成') : ''}
               <span class="module-count">${count} 项</span>
               ${icon('down', 'module-caret')}
             </summary>
-            <div class="module-items">${moduleItemsHtml(m, count, course, itemId)}</div>
+            <div class="module-items">
+              ${before.length ? `<p class="empty-inline module-empty">要先完成${esc(before.map((x) => `「${x.name}」`).join('、'))}，这个模块才会开放</p>` : ''}
+              ${moduleItemsHtml(m, count, course, itemId)}
+            </div>
           </details>`;
         }).join('')}</div>
         ${modules.truncated ? '<p class="empty-inline">模块较多，只显示了前一部分</p>' : ''}`;
@@ -1646,6 +1652,17 @@
     try { return decodeURIComponent(clean); } catch (e) { return clean; }
   }
 
+  /** 模块里的作业、测验、计分讨论，在作业列表里是哪一条 */
+  function moduleAssignment(item, course) {
+    const same = (id) => id != null && String(id) === String(item.content_id);
+    const find = {
+      assignment: (a) => same(a.id),
+      quiz: (a) => same(a.quiz_id),
+      discussion: (a) => !!a.discussion_topic && same(a.discussion_topic.id),
+    }[String(item.type).toLowerCase()];
+    return (find && peekList(DATA.assignments(course.id)).find(find)) || null;
+  }
+
   /** 模块里的一项能不能在这里打开：能就返回 { route } 或 { file }，不能返回 null */
   function moduleTarget(item, course) {
     const type = String(item.type || '').toLowerCase();
@@ -1657,7 +1674,7 @@
     if (type === 'assignment' && item.content_id) return { route: routeFor({ kind: 'assignment', courseId: course.id, id: item.content_id }) };
     if (type === 'discussion' && item.content_id) return { route: routeFor({ kind: 'announcement', courseId: course.id, id: item.content_id }) };
     if (type === 'quiz') {
-      const a = peekList(DATA.assignments(course.id)).find((x) => x.quiz_id != null && String(x.quiz_id) === String(item.content_id));
+      const a = moduleAssignment(item, course);
       return a ? { route: routeFor({ kind: 'assignment', courseId: course.id, id: a.id }) } : null;
     }
     if (type === 'externalurl') {
@@ -1684,6 +1701,27 @@
     discussion: ['讨论', 'chat'], externaltool: ['工具', 'external'], externalurl: ['链接', 'link'],
   };
 
+  const REQUIREMENTS = { must_view: '要打开看过', must_submit: '要提交', must_contribute: '要发言', must_mark_done: '要标记为完成' };
+
+  /** 每一项下面的小字：什么时候截止、交了没有；老师设了完成要求的，做到没有 */
+  function moduleItemMeta(item, course) {
+    const parts = [];
+    const add = (tone, text) => parts.push(`<span class="${tone}">${esc(text)}</span>`);
+    const a = moduleAssignment(item, course);
+    const st = a ? assignmentStatus(a) : {};
+    const { score } = (a && a.submission) || {};
+    if (st.done) add('t-ok', score != null && a.points_possible > 0 ? `${st.label} ${formatScore(score)}/${formatScore(a.points_possible)}` : zeroPointScore(a) || st.label);
+    else if (st.overdue) add('t-danger', st.label);
+    if (a && !st.done && parseDate(a.due_at)) {
+      const due = dueMeta(a.due_at, { neutral: st.closed });
+      add(`due due-${due.tone}`, due.overdue ? due.label : `${due.label} 截止`);
+    }
+    const rule = item.completion_requirement;
+    if (rule && !rule.completed) add('', rule.type === 'min_score' ? `要拿到 ${formatScore(rule.min_score)} 分` : REQUIREMENTS[rule.type] || '有完成要求');
+    else if (rule && !st.done) add('t-ok', '已完成');
+    return parts.length ? `<span class="row-meta">${parts.join('')}</span>` : '';
+  }
+
   function moduleItemRow(item, course, isTarget) {
     const type = String(item.type || '').toLowerCase();
     const title = esc(item.title || '');
@@ -1691,7 +1729,7 @@
 
     const open = `class="module-item"${isTarget ? ' id="module-target"' : ''}${item.indent ? ` style="--indent:${Math.min(4, Number(item.indent) || 0)}"` : ''}`;
     const [label, ic] = MODULE_TYPES[type] || ['内容', 'link'];
-    const inner = (arrow) => `<span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}</span><span class="mi-type">${label}</span>${arrow ? icon(arrow, 'row-arrow') : ''}`;
+    const inner = (arrow) => `<span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}${moduleItemMeta(item, course)}</span><span class="mi-type">${label}</span>${arrow ? icon(arrow, 'row-arrow') : ''}`;
     // 外部工具的 external_url 是启动接口，直接打开没用，要从 Canvas 里进
     const outside = linkHref(type === 'externalurl' ? item.external_url || item.html_url : item.html_url);
     const target = moduleTarget(item, course);
@@ -1792,7 +1830,7 @@
               </span>
             </span>
             <span class="gr-num">${x.possible <= 0 ? `<b>${esc(zeroPointScore(x.raw))}</b>` : x.score != null
-              ? `<b>${esc(formatScore(x.score))}</b><small>/ ${esc(formatScore(x.possible))}</small>${x.pct != null ? `<em>${esc(fmtPct(x.pct))}%</em>` : ''}`
+              ? `<b>${esc(formatScore(x.score))}</b><small>/ ${esc(formatScore(x.possible))}</small><em>${esc(fmtPct((x.score / x.possible) * 100))}%</em>`
               : `<small>满分 ${esc(formatScore(x.possible))}</small>`}</span>
           </a>`;
         }).join('')}</div>

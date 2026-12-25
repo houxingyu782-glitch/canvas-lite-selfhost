@@ -92,12 +92,99 @@ test('drop_lowest / drop_highest / never_drop apply to graded work only', () => 
   assert.equal(r.groups[0].items.filter((x) => x.state === 'graded').length, 1, '至少保留一个已评分作业');
 });
 
+test('去掉的作业不占比例、不算已得；只评了一份时不去掉它；一样差的去掉编号大的', () => {
+  const group = (scores, rules) => [{ id: 1, name: '小测', group_weight: 100, rules, assignments: scores.map((s, i) => a(i + 1, 10, s)) }];
+  let r = computeCourseGrade(group([5, 9], { drop_lowest: 1 }), { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => [x.state, x.weight, x.earned]), [['dropped', 0, 0], ['graded', 100, 90]]);
+  r = computeCourseGrade(group([5, null], { drop_lowest: 1 }), { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['graded', 'pending'], '还没评分的不算数，已评的只有一份就留着');
+  r = computeCourseGrade(group([7, 7, 7], { drop_lowest: 1 }), { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['graded', 'graded', 'dropped']);
+  const shuffled = [{ id: 1, group_weight: 100, rules: { drop_lowest: 1 }, assignments: [a(3, 10, 7), a(1, 10, 7), a(2, 10, 7)] }];
+  assert.deepEqual(computeCourseGrade(shuffled, { weighted: true }).groups[0].items.map((x) => x.state), ['dropped', 'graded', 'graded'], '看编号，不看排在第几个');
+});
+
+test('整组都是加分题也能去掉最低的', () => {
+  const r = computeCourseGrade([{ id: 1, group_weight: 100, rules: { drop_lowest: 1 }, assignments: [a(1, 0, 5), a(2, 0, 1), a(3, 0, 3)] }], { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['graded', 'dropped', 'graded']);
+});
+
 test('nothing graded yet', () => {
   const r = computeCourseGrade([{ id: 1, name: 'A', group_weight: 100, assignments: [a(1, 10, null)] }], { weighted: true });
   assert.equal(r.current, null);
   near(r.earned, 0, '已锁定 0');
   near(r.remaining, 100, '全部未评分');
   near(r.needed(50), 50, '剩余平均 50% 即可');
+  assert.equal(r.groups[0].pct, null, '组内得分率还没有');
+  assert.equal(r.groups[0].items[0].score, null, '没评分不能当成 0 分');
+  assert.equal(computeCourseGrade([{ id: 1, assignments: [a(1, 10, null)] }], { weighted: false }).current, null, '按分值合计的课也一样');
+});
+
+test('待批阅的测验：机器先判出来的分数不算数', () => {
+  // 选择题已经得了 4 分，大题老师还没看
+  const quiz = { ...a(2, 20, 4), submission: { workflow_state: 'pending_review', score: 4 } };
+  const r = computeCourseGrade([{ id: 1, name: '测验', group_weight: 100, assignments: [a(1, 20, 18), quiz] }], { weighted: true });
+  assert.equal(r.groups[0].items[1].state, 'pending');
+  assert.equal(r.groups[0].items[1].earned, 0);
+  near(r.current, 90, '只算 18 / 20');
+  near(r.remaining, 50, '另一半还没评分');
+});
+
+test('加分把扣掉的补回来以后，「已扣」不会是负数', () => {
+  const r = computeCourseGrade([{ id: 1, name: '作业', group_weight: 100, assignments: [a(1, 10, 9), a(2, 0, 3)] }], { weighted: true });
+  near(r.earned, 120, '(9 + 3) / 10');
+  assert.equal(r.lost, 0);
+});
+
+test('整组只有加分题：不占比例，也不会算出乱码', () => {
+  const r = computeCourseGrade([...sample, { id: 3, name: '加分', group_weight: 10, assignments: [a(31, 0, 5)] }], { weighted: true });
+  assert.deepEqual([r.groups[2].weight, r.groups[2].earned, r.groups[2].pct], [0, 0, null]);
+  near(r.current, 86, '不影响别的分组');
+});
+
+test('刚好压线算达到，不会因为小数误差说成「做不到」', () => {
+  // 80% × (26 + 8) / 60 + 20% × 14 / 60 = 45.33… + 4.66… = 50，电脑加起来是 49.99999999999999
+  const r = computeCourseGrade([
+    { id: 1, name: '作业', group_weight: 80, assignments: [a(1, 50, 26), a(2, 10, 8)] },
+    { id: 2, name: '考试', group_weight: 20, assignments: [a(3, 60, 14)] },
+  ], { weighted: true });
+  assert.equal(r.earned, 50);
+  assert.equal(r.needed(50), 0);
+  assert.equal(r.needed(50.01), Infinity);
+});
+
+test('权重写成 0.4、0.6 的课，按 40%、60% 算', () => {
+  const r = computeCourseGrade(sample.map((g) => ({ ...g, group_weight: g.group_weight / 100 })), { weighted: true });
+  near(r.groups[0].weight, 40, '作业组占比');
+  near(r.current, 86, '当前得分');
+  // 只有 0.6 的考试出了分
+  near(computeCourseGrade([{ id: 1, group_weight: 0.4, assignments: [a(1, 10, null)] }, { id: 2, group_weight: 0.6, assignments: [a(2, 100, 90)] }], { weighted: true }).current, 90, '只有考试出分');
+});
+
+test('权重是 0 的分组不算；开了加权却还没设权重的课，不会算出乱码', () => {
+  const zero = { id: 3, name: '练习', group_weight: 0, assignments: [a(31, 10, 1)] };
+  const r = computeCourseGrade([...sample, zero], { weighted: true });
+  near(r.current, 86, '当前得分不受影响');
+  assert.deepEqual([r.groups[2].weight, r.groups[2].earned, r.groups[2].pct], [0, 0, 10]);
+  const unset = computeCourseGrade([zero, { ...zero, id: 4 }], { weighted: true });
+  assert.deepEqual([unset.current, unset.earned, unset.remaining, unset.groups[0].weight], [null, 0, 0, 0]);
+});
+
+test('Canvas 给的数据缺这缺那也算得下去', () => {
+  for (const weighted of [true, false]) {
+    for (const groups of [null, [], [null], [{ id: 1 }], [{ id: 1, assignments: [null] }]]) {
+      const r = computeCourseGrade(groups, { weighted });
+      assert.deepEqual([r.current, r.earned, r.lost, r.remaining, r.totalWeight], [null, 0, 0, 0, 0]);
+    }
+  }
+  // 助教看到的作业没有提交记录；满分没填的有得分也算加分
+  const r = computeCourseGrade([{ id: 1, group_weight: 100, assignments: [{ id: 1, points_possible: 10 }, a(2, 10, 5), a(3, null, 1), { id: 4 }] }], { weighted: true });
+  assert.deepEqual(r.groups[0].items.map((x) => x.state), ['pending', 'graded', 'graded', 'excluded']);
+  near(r.current, 60, '(5 + 1) / 10');
+  assert.equal(r.groups[0].name, '未命名分组');
+  assert.equal(r.groups[0].items[0].name, '未命名作业');
+  const [named] = computeCourseGrade(sample, { weighted: true }).groups;
+  assert.deepEqual([named.name, named.items[0].name], ['作业', 'A11']);
 });
 
 test('分组权重合计超过 100：不折算，多出来的就是加分（和 Canvas 一致）', () => {
@@ -156,16 +243,24 @@ test('「不评分」类型的作业不计入', () => {
 });
 
 test('去分规则和逐个穷举的结果一致', () => {
-  // 固定种子的伪随机数据，和「把所有组合都算一遍」对照
+  // 固定种子的伪随机数据，和「把所有组合都算一遍」对照。先去最低（留下的得分率最高），再从留下的里面去最高
   let seed = 7;
-  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
   const combos = (list, k) => (k === 0 ? [[]] : list.flatMap((x, i) => combos(list.slice(i + 1), k - 1).map((rest) => [x, ...rest])));
-  const ratio = (items) => items.reduce((s, x) => s + x[1], 0) / items.reduce((s, x) => s + x[0], 0);
-  for (let round = 0; round < 60; round += 1) {
-    const works = Array.from({ length: 4 + rand(5) }, () => { const possible = 5 + rand(96); return [possible, rand(possible + 1)]; });
-    const low = 1 + rand(works.length - 1);
-    const best = Math.max(...combos(works, works.length - low).map(ratio)) * 100;
-    const r = computeCourseGrade([{ id: 1, name: 'G', group_weight: 100, rules: { drop_lowest: low }, assignments: works.map(([p, s], i) => a(i + 1, p, s)) }], { weighted: true });
-    near(r.current, best, `第 ${round + 1} 组：${JSON.stringify(works)} 去掉 ${low} 个`);
+  const ratio = (items) => items.reduce((n, x) => n + x.score, 0) / items.reduce((n, x) => n + x.possible, 0);
+  let both = 0;
+  for (let round = 0; round < 300; round += 1) {
+    const works = Array.from({ length: 4 + rand(5) }, (_, i) => { const possible = 5 + rand(96); return { id: i + 1, possible, score: rand(possible + 1) }; });
+    const fixed = works.slice(0, rand(3));
+    const pool = works.slice(fixed.length);
+    const low = rand(pool.length);
+    const high = rand(pool.length - low);
+    const pick = (list, count, sign) => combos(list, count).reduce((best, x) => (best && sign * ratio([...best, ...fixed]) >= sign * ratio([...x, ...fixed]) ? best : x), null);
+    const kept = pick(pick(pool, pool.length - low, 1), pool.length - low - high, -1);
+    if (low && high && fixed.length) both += 1;
+    const rules = { drop_lowest: low, drop_highest: high, never_drop: fixed.map((x) => String(x.id)) };
+    const r = computeCourseGrade([{ id: 1, name: 'G', group_weight: 100, rules, assignments: works.map((x) => a(x.id, x.possible, x.score)) }], { weighted: true });
+    near(r.current, ratio([...kept, ...fixed]) * 100, `第 ${round + 1} 组：${JSON.stringify({ works, rules })}`);
   }
+  assert.ok(both > 50, '几种规则一起用的情况也要测到');
 });
