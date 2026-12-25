@@ -26,6 +26,22 @@ export async function rareFeedback(t) {
       { id: 4, author_id: 5, author_name: 'TA Grace', comment: '  ', created_at: lab.submission.graded_at },
     ],
   });
+  // 三组：60% 全拿到；30% 只拿到 10%（最高的一次按规则不算）；10% 还没评。现在有 63，最多还能到 73
+  const scored = (id, name, score) => ({ ...lab, id, name, course_id: 104, submission: { ...lab.submission, score, grade: String(score) }, points_possible: 100 });
+  data.groups[104] = [
+    { id: 811, name: 'Exams', group_weight: 60, rules: {}, assignments: [scored(5101, 'Midterm', 100)] },
+    { id: 812, name: 'Homework', group_weight: 30, rules: { drop_highest: 1 }, assignments: [scored(5102, 'HW 1', 95), scored(5103, 'HW 2', 10)] },
+    { id: 813, name: 'Final', group_weight: 10, rules: {}, assignments: [{ ...scored(5104, 'Final', null), submission: { workflow_state: 'unsubmitted', score: null } }] },
+    { id: 814, name: '还没有作业的组', group_weight: 0, rules: {}, assignments: [] },
+  ];
+  data.courses.find((c) => c.id === 104).apply_assignment_group_weights = true;
+  // Canvas 没给分数的课：按已经评分的作业估一个。这一份交过两次、迟交扣了分，又重交了一次还没评；另一份关闭了
+  const essay = { ...scored(5201, 'Essay', 80), course_id: 103, allowed_attempts: 3 };
+  Object.assign(essay.submission, { attempt: 2, late: true, points_deducted: 5, grade_matches_current_submission: false });
+  const closedAt = later(-86400 * 3);
+  const quiz = { ...scored(5202, 'Quiz 1', null), course_id: 103, allowed_attempts: -1, lock_at: closedAt, locked_for_user: true, submission: { workflow_state: 'unsubmitted', score: null, attempt: null } };
+  data.assignments[103] = [essay, quiz];
+  data.groups[103] = [{ id: 821, name: 'All', group_weight: 0, rules: {}, assignments: [essay, quiz] }];
   const site = await t.serve({ data });
   const page = await (await t.browser(site)).newPage();
 
@@ -47,6 +63,33 @@ export async function rareFeedback(t) {
   t.ok(await comments.count() === 3 && !(await t.text(page, '#panel .comment-list')).includes('media comment'), '空评语不列；录音录像那句固定的英文不显示');
   t.ok((await comments.nth(1).locator('a.comment-att').innerText()).includes('录音评语') && (await comments.nth(2).locator('a.comment-att').innerText()).includes('录像评语')
     && await comments.nth(1).locator('a.comment-att').getAttribute('href') === `${site.base}/media/voice`, '录音、录像给出能点的链接');
+
+  t.step('提交次数、扣分、关闭了的作业');
+  const facts = () => t.texts(page, '#panel .facts dt').then(async (names) => {
+    const values = (await t.texts(page, '#panel .facts dd')).split('｜');
+    return Object.fromEntries(names.split('｜').map((name, i) => [name, values[i]]));
+  });
+  await page.goto(`${site.app}/#/course/103/a/5201`);
+  await page.waitForSelector('#panel .facts');
+  t.ok((await facts()).提交次数 === '最多 3 次，已交 2 次' && (await t.text(page, '#panel .chips')).includes('迟交'), '能交几次、交了几次，迟交也标出来');
+  t.ok((await facts()).得分 === '80 / 100 80% · 迟交扣了 5 分 · 是上一次提交的分数，新交的还没评', '扣了多少分、是不是新交的那一份的分数，都说清楚');
+  await page.goto(`${site.app}/#/course/103/a/5202`);
+  await page.waitForSelector('#panel h1:has-text("Quiz 1")');
+  t.ok((await t.text(page, '#panel .note')).includes('关闭，不能再提交了') && !('提交次数' in await facts()) && !('得分' in await facts()), '关闭了的说清楚；次数不限、没评分的不写');
+
+  t.step('Canvas 没给分数的课');
+  await page.goto(`${site.app}/#/grades`);
+  t.ok(await t.appears(page, '.grade-courses .grade-row', '按构成估算') && (await t.text(page, '.grade-courses .grade-row[href*="/103?"]')) === 'Ethics of Technology and Society PHIL 110 Canvas 暂无分数 · 按构成估算 估算80%', '按已经评分的作业估一个，标明是估算');
+  // (87.5 + 74.2 + 80 + 91.1) / 4
+  t.ok((await t.text(page, '.grade-overview .grade-hero')).startsWith('平均分（含构成估算）83.2%'), '平均分里算了它，也写明含估算');
+
+  t.step('总评要达到多少分');
+  await page.goto(`${site.app}/#/course/104?tab=grades`);
+  await page.waitForSelector('#course-body .targets');
+  t.ok((await page.locator('#course-body .target').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim()).join('｜') === '50 已稳拿｜65 剩余平均需 20%｜75 已无法达到｜85 已无法达到', '已经稳拿的、已经达不到的都直说');
+  const homework = page.locator('#course-body .grade-group', { hasText: 'Homework' });
+  t.ok((await homework.innerText()).includes('去掉最高 1 次') && (await homework.locator('.grade-item', { hasText: 'HW 1' }).innerText()).includes('已丢弃'), '去掉最高分的规则写出来，标出是哪一次');
+  t.ok(await page.locator('#course-body .grade-group').count() === 3, '还没有作业的组不列');
 
   t.step('学校不让看作业分组');
   site.mock.failing = (path) => (/assignment_groups/.test(path) ? 'forbidden' : undefined);
@@ -156,17 +199,18 @@ export async function rareMoments(t) {
   t.step('页面一直开着');
   const other = await context.newPage();
   await other.clock.install();
-  await other.goto(`${site.app}/#/home`);
+  await other.goto(`${site.app}/#/course/101/a/5001?from=today`);
   await other.waitForSelector('.page-today .agenda');
-  const row = '.agenda-row:has-text("Problem Set 4")';
-  t.ok(!(await t.text(other, '#agenda')).includes('已截止'), '还没到截止时间');
+  await other.waitForSelector('#panel .detail-desc');
+  t.ok(!(await t.text(other, '#agenda')).includes('已截止') && !(await t.text(other, '#panel')).includes('已截止'), '还没到截止时间');
   const asked = site.mock.requests.length;
   const askedAgain = () => site.mock.requests.slice(asked).some((url) => url.includes('/planner/items'));
   await other.clock.runFor(61000);
-  t.ok(await t.appears(other, '#agenda-overdue, #agenda-closed', 'Problem Set 4'), '到点以后自己变成已截止，不用刷新');
+  t.ok(await t.appears(other, '#agenda-overdue, #agenda-closed', 'Problem Set 4') && await t.appears(other, '#panel .chips', '已截止'), '到点以后，列表和开着的详情都自己变成已截止，不用刷新');
   t.ok(!askedAgain(), '每分钟重画，不重新取数据');
-  const [fetched] = await Promise.all([other.waitForResponse(/planner\/items/).then(() => true, () => false), other.clock.runFor(4 * 60000)]);
-  t.ok(fetched && askedAgain(), '开着超过 5 分钟，顺便取新数据');
+  const answered = (url) => other.waitForResponse(url).then(() => true, () => false);
+  const fetched = await Promise.all([answered(/planner\/items/), answered(/assignments\/5001/), other.clock.runFor(4 * 60000)]);
+  t.ok(fetched[0] && fetched[1], '开着超过 5 分钟，顺便取新数据，开着的详情也取');
 
   t.step('复制不了的时候');
   const old = await context.newPage();

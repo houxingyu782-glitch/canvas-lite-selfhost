@@ -19,8 +19,25 @@ export async function login(t) {
   t.ok(await page.locator('.advanced .note-warn', { hasText: '令牌会经过它' }).isVisible(), '链接带来的代理会摊开提醒：令牌会经过它');
   t.ok((await page.evaluate(() => location.search + location.hash)) === '#/setup', '填好以后从网址里去掉');
 
-  t.step('令牌验证过才存下来');
+  t.step('没填对');
   await page.fill('#f-proxy', '');
+  const wrong = [];
+  for (const [base, token, box, message] of [
+    ['', '', 'f-base', '请填写学校 Canvas 地址'],
+    ['canvas', '', 'f-base', '地址看起来不对'],
+    [site.base, '', 'f-token', '请粘贴 API 令牌'],
+    [site.base, TOKEN.slice(0, 12), 'f-token', '令牌好像太短了'],
+    [site.base, `${TOKEN} 复制`, 'f-token', '令牌里混进了空格或中文字符'],
+  ]) {
+    await page.fill('#f-base', base);
+    await page.fill('#f-token', token);
+    await page.click('#setup-submit');
+    const said = await t.text(page, '#setup-error:visible');
+    if (!said.includes(message) || (await page.evaluate(() => document.activeElement.id)) !== box) wrong.push(said);
+  }
+  t.ok(!wrong.length && !site.mock.requests.length, '说清楚哪一格不对，光标停在那一格，不会拿去试');
+
+  t.step('令牌验证过才存下来');
   await page.fill('#f-token', 'wrong-token-000000000000');
   await page.click('#setup-submit');
   await page.waitForSelector('#setup-error:not([hidden])');

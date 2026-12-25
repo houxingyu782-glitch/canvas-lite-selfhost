@@ -51,6 +51,18 @@ export async function history(t) {
   await page.goBack();
   await page.waitForSelector('.module');
   t.ok(await page.locator('#module-302').evaluate((el) => el.open) && near(await scrollY(), before), '去别的页面再回来，展开的模块和滚动位置都还在');
+  await page.reload();
+  await page.waitForSelector('.module');
+  t.ok(await page.locator('#module-302').evaluate((el) => el.open) && near(await scrollY(), before), '刷新网页也一样');
+
+  t.step('打开详情又关掉');
+  await page.click('#tabbar a[data-nav="feed"]');
+  await page.locator('.ann-row').first().click();
+  await page.waitForSelector('#panel .detail-desc');
+  await page.keyboard.press('Escape');
+  await t.becomes(page, () => document.getElementById('panel').hidden);
+  await page.goBack();
+  t.ok(await t.becomes(page, () => location.hash === '#/course/101?tab=modules'), '再按后退是回上一页，不是又把它打开');
 
   t.step('换筛选');
   await page.goto(`${site.app}/#/course/101?tab=assignments`);

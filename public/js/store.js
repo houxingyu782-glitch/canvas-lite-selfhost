@@ -16,13 +16,17 @@
   const DENIED = new Set(['forbidden', 'notfound']);
   const MAX_PARALLEL = 4; // Canvas 按同时进行的请求预扣额度，开太多会被限流
 
-  /** keep：打开应用马上要用的那几份（key 列表），存满时不给别的让位 */
-  function createStore({ storage, limit = LIMIT, keep = [], onChange = () => {}, onAuthError = () => {} }) {
+  /** keep：打开应用马上要用的那几份（key 列表），存满时不给别的让位。
+   *  usable(key, data)：存在本机的这一份样子对不对，不对就当没有、重新取 */
+  function createStore({ storage, limit = LIMIT, keep = [], usable = () => true, onChange = () => {}, onAuthError = () => {} }) {
     const memory = new Map(); // key → { at, data }，null 表示查过了、没有
     const failures = new Map(); // key → { at, error }，最近一次没取到的原因
     const inflight = new Map(); // key → Promise
     let saved = null; // 存盘的每一条：key → { at, size }，第一次要写的时候才统计
     let epoch = 0; // 退出登录、清缓存时加一；之前发出去的请求回来了也不收
+
+    /** 过了多久。时间在将来，说明手机的时间后来往回调过，说不清有多久，当成很久 */
+    const since = (at) => (at > Date.now() ? Infinity : Date.now() - at);
 
     /* ---------- 存盘 ---------- */
 
@@ -90,8 +94,11 @@
       let entry = null;
       if (bar > 0) {
         try {
-          entry = { at: timeIn(raw), data: JSON.parse(raw.slice(bar + 1)) };
-          if (raw[bar - 1] === '+') markTruncated(entry.data);
+          const data = JSON.parse(raw.slice(bar + 1));
+          if (usable(key, data)) {
+            if (raw[bar - 1] === '+') markTruncated(data);
+            entry = { at: timeIn(raw), data };
+          }
         } catch (e) { /* 损坏了就当没有 */ }
       }
       memory.set(key, entry);
@@ -178,10 +185,10 @@
       const failed = failures.get(key);
       if (failed) {
         const wait = DENIED.has(failed.error.kind) ? DENIED_FOR : renew ? 0 : RETRY_AFTER;
-        if (Date.now() - failed.at < wait) return false;
+        if (since(failed.at) < wait) return false;
       }
       const entry = read(key);
-      return !entry || (renew && Date.now() - entry.at > ttl);
+      return !entry || (renew && since(entry.at) > ttl);
     }
 
     /** 读一份数据，马上返回；没有就顺便去取，取回来会通知 onChange。
@@ -201,10 +208,10 @@
     async function prefetch(source, freshFor = 10 * 60000) {
       const { key } = source;
       const failed = failures.get(key);
-      if (failed && Date.now() - failed.at < DENIED_FOR) return;
+      if (failed && since(failed.at) < DENIED_FOR) return;
       const entry = memory.get(key);
       const at = entry ? entry.at : timeIn(rawOf(key));
-      if (Date.now() - at > freshFor) await fetchInto(source);
+      if (since(at) > freshFor) await fetchInto(source);
     }
 
     /** 只忘掉内存里的（别的标签页换了账号，存盘的已经由那边处理） */

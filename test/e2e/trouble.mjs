@@ -32,6 +32,30 @@ export async function trouble(t) {
   mock.failing = () => undefined;
   await page.click('#course-body [data-action="retry"]');
   t.ok(await t.appears(page, '#course-body .module', 'Week 10'), '重试后正常显示');
+  mock.failing = () => 'rate';
+  await page.goto(`${site.app}/#/course/102?tab=announcements`);
+  t.ok(await t.appears(page, '#course-body .error-box', '等几分钟再刷新'), '被限流的说清楚要等几分钟');
+  mock.failing = () => undefined;
+  await page.context().setOffline(true);
+  await page.goto(`${site.app}/#/course/103?tab=announcements`);
+  t.ok(await t.appears(page, '#course-body .error-box', '连上以后会自动重试'), '断网时说连上以后会自动重试');
+  await page.context().setOffline(false);
+  t.ok(await t.appears(page, '#course-body .empty', '还没有公告'), '连上以后真的自己重试了，不用点');
+
+  t.step('存在本机的数据坏了');
+  t.allowed = /Failed to load resource|Cannot convert object to primitive value/; // 画不出来的时候会记一条，方便查原因
+  const reopen = async (key, saved) => {
+    await page.goto('about:blank');
+    await page.goto(`${site.app}/healthz`);
+    await page.evaluate(([name, text]) => localStorage.setItem(`canvas-lite.data.${name}`, `${Date.now()}|${text}`), [key, saved]);
+    await page.goto(`${site.app}/#/courses`);
+  };
+  await reopen('courses', '{"不是":"列表"}');
+  t.ok(await t.appears(page, '.course-tile', 'Problem Set 4'), '样子不对的当没有，自己重新取');
+  await reopen('courses', '[{"id":101,"name":{"toString":null}}]');
+  t.ok(await t.appears(page, '.error-box', '这一页没能显示出来') && await page.locator('#tabbar a').count() === 4, '看着没坏、显示不出来的：说清楚，底下的导航还在');
+  await page.click('.error-box [data-action="clear-cache"]');
+  t.ok(await t.appears(page, '.course-tile', 'Problem Set 4'), '清掉重新取，恢复正常');
 
   t.step('课程页取不到作业');
   const fresh = await (await t.browser(site)).newPage();
