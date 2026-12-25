@@ -97,13 +97,38 @@ npm start
 
 参考：[Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) · [Pages 环境变量](https://developers.cloudflare.com/pages/functions/bindings/#environment-variables)
 
-### 用 Cloudflare API Token 部署（适合 CI 或没有浏览器的环境）
+### 让 GitHub 自动部署
 
-在 Cloudflare 创建权限为 **Account → Cloudflare Pages → Edit** 的 API Token。运行 Wrangler 前设置环境变量 `CLOUDFLARE_API_TOKEN`（这个 Token）和 `CLOUDFLARE_ACCOUNT_ID`（你的账户 ID），然后运行上面的创建和部署命令。参考：[在 CI 里直传](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/)
+仓库里带着一份 GitHub 自动任务（`.github/workflows/deploy.yml`）：每次推送到 `main`，GitHub 先跑一遍测试，全过了才部署，最后去你的网站上核对是不是真的换成了新版。不存下面的钥匙，就只跑测试、不部署。
 
-Cloudflare API Token 只用来发布网站，放在本机或 CI 的密钥配置里；Canvas 令牌只在应用的登录页填写。两者不要混用，也都不要提交到仓库。
+先按上面第 1～3 步建好项目、设好 `CANVAS_ORIGIN`，再给自己的仓库存上钥匙：
+
+1. 在 Cloudflare 打开 [**My Profile → API Tokens**](https://dash.cloudflare.com/profile/api-tokens)，**Create Token → Create Custom Token**，权限选 **Account → Cloudflare Pages → Edit**。创建后把 API Token 复制下来，它只显示这一次。
+2. 在 GitHub 仓库打开 **Settings → Secrets and variables → Actions**，用 **New repository secret** 存两样：
+
+   | Name | Secret |
+   | --- | --- |
+   | `CLOUDFLARE_API_TOKEN` | 刚才复制的 API Token |
+   | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户 ID，32 位字母和数字。在 Cloudflare 控制台按 <kbd>Ctrl/⌘ K</kbd> 搜 `Copy account ID` |
+
+   账户里不止一个 Pages 项目时，再存一个 `CLOUDFLARE_PAGES_PROJECT`，写明部署到哪一个。
+
+3. 打开 **Actions → 测试和部署 → Run workflow**，部署第一次。以后推送到 `main` 就行，结果也在这里看。
+
+- 刚 fork 的仓库，要先在 **Actions** 页面点一下启用
+- 公开仓库的运行记录谁都看得到，所以里面不会写你的网址、项目名和账户 ID
+
+参考：[在 CI 里直传](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/)
+
+### 用 API Token 代替 `wrangler login`
+
+没有浏览器的环境里，运行 Wrangler 前设置环境变量 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`（内容和上面一样），就不用 `npx wrangler login`。
+
+Cloudflare 的 API Token 只用来发布网站，放在本机或 GitHub 的密钥配置里；Canvas 令牌只在应用的登录页填写。两者不要混用，也都不要提交到仓库。
 
 ### 更新到新版本
+
+用 GitHub 自动部署的，把更新推送到自己仓库的 `main` 就行（fork 来的点 **Sync fork**）。自己运行命令部署的：
 
 ```sh
 git pull
@@ -177,7 +202,8 @@ public/
   js/dom.js        原位更新页面，不丢滚动位置和焦点
   js/boot.js       画面出来之前先定好浅色还是深色
 server/server.mjs  本地静态托管 + 代理
-scripts/           盖章（版本号和内容摘要）、更新文档截图
+scripts/           盖章（版本号和内容摘要）、GitHub 上的部署、更新文档截图
+.github/workflows/ GitHub 自动任务：测试，全过了再部署
 test/              单元测试、端到端测试、模拟 Canvas、真实账号巡检
 docs/screenshots/  说明文档截图
 ```

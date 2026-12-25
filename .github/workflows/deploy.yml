@@ -1,0 +1,41 @@
+# 每次推送到 main：先跑测试，全过了再部署到 Cloudflare Pages。合并请求只跑测试。
+# 部署要用的钥匙存在仓库的 Settings → Secrets and variables → Actions；没存就只跑测试，不部署。
+# 要存哪几样：README「推送后自动部署」
+name: 测试和部署
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # 在 Actions 页面点 Run workflow
+
+permissions:
+  contents: read
+
+concurrency: # 接连推送时，前一次不用跑完
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    name: 测试，全过了再部署
+    runs-on: ubuntu-26.04 # 不用 latest：哪天它换成更新的系统，锁定版本的 Playwright 可能还不支持
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - name: 部署
+        if: github.ref == 'refs/heads/main'
+        run: node scripts/deploy.mjs
+        env: # 钥匙只给这一步
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
