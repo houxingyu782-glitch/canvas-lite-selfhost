@@ -19,7 +19,7 @@ concurrency: # 接连推送时，前一次不用跑完
 jobs:
   release:
     name: 测试，全过了再部署
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # 不用 latest：哪天它换成更新的系统，锁定版本的 Playwright 可能还不支持
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
