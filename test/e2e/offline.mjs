@@ -91,6 +91,16 @@ export async function offline(t) {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     t.ok(await t.appears(page, '.page-foot', 'v1.0.3'), '切到后台时悄悄换上');
+
+    t.step('一直没关，过了很久再切回来');
+    await release('1.0.4');
+    await page.evaluate(() => {
+      sessionStorage.removeItem('canvas-lite.updated');
+      const later = Date.now() + 2 * 3600000;
+      Date.now = () => later;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    t.ok(await t.appears(page, '.page-foot', 'v1.0.4'), '自己去看有没有新版本');
   } finally {
     await fs.rm(publicDir, { recursive: true, force: true });
   }

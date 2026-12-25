@@ -36,19 +36,20 @@ test('Pages rejects missing configuration, mismatched hosts and writes before fo
   assert.equal(write.status, 405);
   assert.equal(write.headers.get('Allow'), 'GET, HEAD');
   assert.equal(upstream.mock.callCount(), 0);
+  assert.equal((await worker.fetch(canvasRequest({}, 'HEAD'), env)).status, 200);
+  assert.equal(upstream.mock.calls[0].arguments[1].method, 'HEAD');
 });
 
 test('Pages forwards reads to the configured origin and preserves Canvas pagination', async (t) => {
   const next = `<${origin}/api/v1/courses?page=3>; rel="next"`;
+  const useful = { 'content-type': 'application/json', 'content-disposition': 'inline', link: next, 'x-rate-limit-remaining': '512.5', 'retry-after': '3', 'www-authenticate': 'Bearer realm="canvas-lms"' };
   const upstream = t.mock.method(globalThis, 'fetch', () => Response.json([{ id: 1 }], {
-    headers: { Link: next, 'Set-Cookie': 'discard=1' },
+    headers: { ...useful, 'Set-Cookie': 'discard=1', 'X-Request-Id': '1' },
   }));
 
   const response = await worker.fetch(canvasRequest({ Cookie: 'discard=1' }), env);
   assert.deepEqual(await response.json(), [{ id: 1 }]);
-  assert.equal(response.headers.get('Link'), next);
-  assert.equal(response.headers.get('Cache-Control'), 'no-store');
-  assert.equal(response.headers.get('Set-Cookie'), null);
+  assert.deepEqual(Object.fromEntries(response.headers), { ...useful, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox' });
   assert.deepEqual(upstream.mock.calls[0].arguments, [
     `${origin}/api/v1/courses?page=2`,
     {
@@ -66,8 +67,12 @@ test('Pages forwards reads to the configured origin and preserves Canvas paginat
 test('Pages tells the login page which Canvas it is configured for', async () => {
   const ask = async (configuration) => (await worker.fetch(new Request(`${site}/api/canvas-lite`), configuration)).json();
   assert.deepEqual(await ask(env), { canvas: origin });
-  for (const configuration of [{}, { CANVAS_ORIGIN: 'http://canvas.example.edu' }, { CANVAS_ORIGIN: 'https://canvas.example.edu/</script>' }]) {
-    assert.deepEqual(await ask(configuration), { canvas: null });
+  assert.deepEqual(await ask({ CANVAS_ORIGIN: ' https://Canvas.Example.edu/ ' }), { canvas: origin });
+  assert.deepEqual(await ask({}), { canvas: null });
+  // 只收「https://域名」：别的写法一律当作没配置
+  for (const wrong of ['http://canvas.example.edu', 'canvas.example.edu', 'https://localhost', `${origin}/</script>`, `${origin}/canvas`, `${origin}:8443`, `${origin}?a=1`, `${origin}#a`,
+    'https://user@canvas.example.edu', 'https://:pass@canvas.example.edu']) {
+    assert.deepEqual(await ask({ CANVAS_ORIGIN: wrong }), { canvas: null }, wrong);
   }
 });
 
@@ -98,6 +103,16 @@ test('Pages reports an upstream redirect instead of following it', async (t) => 
   assert.equal(upstream.mock.calls[0].arguments[1].redirect, 'manual');
   assert.equal(response.status, 502);
   assert.match((await response.json()).errors[0].message, /重定向/);
+});
+
+test('Pages passes Canvas errors through unchanged', async (t) => {
+  let status = 0;
+  t.mock.method(globalThis, 'fetch', () => Response.json({ errors: [{ message: 'Invalid access token.' }] }, { status }));
+  for (status of [401, 403, 404, 429, 500]) {
+    const response = await worker.fetch(canvasRequest(), env);
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { errors: [{ message: 'Invalid access token.' }] });
+  }
 });
 
 test('Pages reports a network failure', async (t) => {

@@ -26,6 +26,9 @@
 
     /* ---------- 存盘 ---------- */
 
+    /** 「时间|JSON」里的时间；写坏了就当成很久以前 */
+    const timeIn = (raw) => Number.parseInt(raw, 10) || 0;
+
     function rawOf(key) {
       try {
         return storage.getItem(PREFIX + key) || '';
@@ -34,23 +37,23 @@
       }
     }
 
-    function forget(key) {
-      try { storage.removeItem(PREFIX + key); } catch (e) { /* 忽略 */ }
-      if (saved) saved.delete(key);
-    }
-
     function listSaved() {
       if (saved) return saved;
       saved = new Map();
       try {
         for (let i = 0; i < storage.length; i += 1) {
-          const name = storage.key(i) || '';
+          const name = storage.key(i);
           if (!name.startsWith(PREFIX)) continue;
-          const raw = storage.getItem(name) || '';
-          saved.set(name.slice(PREFIX.length), { at: Number.parseInt(raw, 10) || 0, size: raw.length });
+          const raw = storage.getItem(name);
+          saved.set(name.slice(PREFIX.length), { at: timeIn(raw), size: raw.length });
         }
       } catch (e) { /* 读不了就当没有 */ }
       return saved;
+    }
+
+    function forget(key) {
+      try { storage.removeItem(PREFIX + key); } catch (e) { /* 忽略 */ }
+      listSaved().delete(key);
     }
 
     /** 存一条；放不下就从最旧的开始腾地方。存不进去也没关系，内存里还有 */
@@ -87,7 +90,7 @@
       let entry = null;
       if (bar > 0) {
         try {
-          entry = { at: Number.parseInt(raw, 10) || 0, data: JSON.parse(raw.slice(bar + 1)) };
+          entry = { at: timeIn(raw), data: JSON.parse(raw.slice(bar + 1)) };
           if (raw[bar - 1] === '+') markTruncated(entry.data);
         } catch (e) { /* 损坏了就当没有 */ }
       }
@@ -138,10 +141,9 @@
       const finish = (handle) => (value) => {
         if (started !== epoch) return false;
         inflight.delete(key);
-        if (value && value.kind === 'aborted') return false;
         const ok = handle(value);
-        onChange(key);
-        return ok;
+        if (ok !== undefined) onChange(key);
+        return !!ok;
       };
       const promise = queued(() => (started === epoch ? source.get() : null)).then(
         finish((data) => {
@@ -150,8 +152,9 @@
           return true;
         }),
         finish((error) => {
+          if (error.kind === 'aborted') return undefined; // 自己取消的，不算失败，也没有什么变化
           failures.set(key, { at: Date.now(), error });
-          if (error && error.kind === 'auth') onAuthError(error);
+          if (error.kind === 'auth') onAuthError(error);
           return false;
         }),
       );
@@ -172,10 +175,9 @@
     }
 
     function isDue({ key, ttl }, renew) {
-      if (inflight.has(key)) return false;
       const failed = failures.get(key);
       if (failed) {
-        const wait = DENIED.has(failed.error && failed.error.kind) ? DENIED_FOR : renew ? 0 : RETRY_AFTER;
+        const wait = DENIED.has(failed.error.kind) ? DENIED_FOR : renew ? 0 : RETRY_AFTER;
         if (Date.now() - failed.at < wait) return false;
       }
       const entry = read(key);
@@ -201,7 +203,7 @@
       const failed = failures.get(key);
       if (failed && Date.now() - failed.at < DENIED_FOR) return;
       const entry = memory.get(key);
-      const at = entry ? entry.at : Number.parseInt(rawOf(key), 10) || 0;
+      const at = entry ? entry.at : timeIn(rawOf(key));
       if (Date.now() - at > freshFor) await fetchInto(source);
     }
 
@@ -227,7 +229,7 @@
       },
       /** 网络恢复了：因为断网失败的不用再等，下次用到马上重试 */
       forgiveNetwork() {
-        failures.forEach(({ error }, key) => { if (error && error.kind === 'network') failures.delete(key); });
+        failures.forEach(({ error }, key) => { if (error.kind === 'network') failures.delete(key); });
       },
       reset,
       /** 连存盘的一起删掉（退出登录、清除缓存） */

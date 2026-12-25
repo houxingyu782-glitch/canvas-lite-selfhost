@@ -24,6 +24,8 @@ export async function messy(t) {
   const online = page.locator('.agenda-row', { hasText: '密码 246810' });
   t.ok(/^https:\/\/uni-example\.zoom\.us\/j\/81234567890\?pwd=/.test(await online.locator('a.row-join', { hasText: '加入会议' }).getAttribute('href') || '')
     && !(await online.innerText()).includes('zoom.us'), '地点写成会议网址的课：有「加入会议」按钮，不铺一长串网址，密码留着');
+  t.ok(await page.locator('.agenda-row', { hasText: 'Consultation' }).locator('a.row-join').getAttribute('href') === 'https://uni-example.zoom.us/j/99887766554?pwd=abc.1&from=addon',
+    '入口只写在日程说明里的（从 Canvas 里排的 Zoom 课）也找得出来');
   const hit = (el) => { const box = el.getBoundingClientRect(); return document.elementFromPoint(box.left + 6, box.top + 6).closest('a').className; };
   await online.scrollIntoViewIfNeeded();
   t.ok((await online.evaluate(hit)) === 'row-cover', '点这一行的别处还是打开日程');
@@ -53,6 +55,20 @@ export async function messy(t) {
   t.ok((await t.text(page, '#module-402 .module-count')) === '24 项', '条目多的模块数目正确');
   await page.click('#module-402 summary');
   t.ok(await page.locator('#module-402 .module-item').count() === 24, '条目多的模块单独取回来了');
+  const item = (name) => t.text(page, `#module-401 .module-item:has-text("${name}")`);
+  t.ok(await t.appears(page, '#module-401 .module-item', '截止'), '作业、测验、计分讨论写着什么时候截止');
+  t.ok(/^Design Report 1\s*缺交\s*(昨天 \d\d:\d\d 已截止|已截止 \d 天)\s*要提交\s*作业$/.test(await item('Design Report 1')), '缺交的标红，写着截止几天了、老师要求提交');
+  t.ok(/^Week 5 Discussion\s*\S+ \d\d:\d\d 截止\s*要发言\s*讨论$/.test(await item('Week 5 Discussion')), '计分讨论写着截止时间和要求');
+  t.ok(/^课程大纲\s*要在 Canvas 里看过\s*页面$/.test(await item('课程大纲')) && /REVISED\.pdf\s*已完成\s*文件$/.test(await item('Unit_of_Study')), '页面和文件写着完成要求做到没有');
+  t.ok((await item('阅读清单')).includes('要在 Canvas 里标记完成') && (await item('自测 1')).includes('要拿到 80%') && (await item('自测 2')).includes('要拿到 7.5 分'), '别的几种完成要求也写明白');
+  t.ok(/^Safety Induction\s*通过\s*测验$/.test(await item('Safety Induction')), '交过的只写结果，不再重复「已完成」');
+  t.ok(/^自我介绍\s*讨论$/.test(await item('自我介绍')), '没有截止日期也没有要求的，不多写');
+  t.ok((await t.text(page, '#module-402')).includes('要先完成「Unit outline」'), '没开放的模块说清楚要先做什么');
+  site.mock.data.modules[201][0].state = 'completed';
+  site.mock.data.modules[201][0].items.forEach((i) => { if (i.completion_requirement) i.completion_requirement.completed = true; });
+  site.mock.data.modules[201][1].state = 'unlocked';
+  await page.click('[data-action="refresh"]');
+  t.ok(await t.appears(page, '#module-401 summary .chip-ok', '已完成') && !(await t.text(page, '#module-402')).includes('要先完成'), '都做完了：标「已完成」，后面的模块开放');
   const download = async (locator) => (await Promise.all([page.waitForEvent('download'), locator.click()]))[0].suggestedFilename();
   t.ok((await download(page.locator('#module-401 .module-item', { hasText: 'Unit_of_Study' }))) === 'outline.pdf', '下载地址不带钥匙时，换成临时签名的地址下载');
 

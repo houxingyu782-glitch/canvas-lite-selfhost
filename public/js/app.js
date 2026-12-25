@@ -25,7 +25,7 @@
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.6.0';
+  const VERSION = '2.7.0';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
@@ -173,6 +173,7 @@
       case 'page': return target.slug ? `${course}/page/${encodeURIComponent(target.slug)}` : '';
       case 'assignment': return `${course}/a/${target.id}`;
       case 'announcement': return `${course}/ann/${target.id}`;
+      case 'moduleItem': return moduleItemRoute(target.courseId, target.id);
       case 'course': return `${course}${target.tab ? `?tab=${target.tab}` : ''}${target.moduleId ? `&module=${target.moduleId}` : ''}`;
       default: return '';
     }
@@ -279,11 +280,20 @@
     onAuthError: sessionExpired,
   });
 
-  const peekList = (source) => store.peek(source.key) || [];
+  // 正在画某一块的时候，读过的数据都记在这里：以后哪一份变了，就重画用到它的那一块
+  let reading = null;
+
+  /** 看一份数据：有就用，没有也不去取 */
+  function peek(source) {
+    if (reading) reading.add(source.key);
+    return store.peek(source.key);
+  }
+
+  const peekList = (source) => peek(source) || [];
 
   let courseMemo = { raw: undefined, list: [], colors: new Map() };
   function courseInfo() {
-    const raw = store.peek('courses');
+    const raw = peek(DATA.courses);
     if (raw !== courseMemo.raw) {
       const list = sortCourses(raw);
       courseMemo = { raw, list, colors: courseColorIndex(list, COLORS.length) };
@@ -310,23 +320,27 @@
   }
 
   let dataVersion = 0;
-  let agendaMemo = { stamp: '', list: null };
+  let agendaMemo = { stamp: '', list: null, read: null };
   /** 「今天」的时间线；Planner 和 To-do 都还没拿到过就返回 null */
   function agendaNow() {
-    const planner = store.peek('planner');
-    const todo = store.peek('todo');
+    const planner = peek(DATA.planner);
+    const todo = peek(DATA.todo);
     if (!planner && !todo) return null;
     const stamp = `${dataVersion}:${Math.floor(Date.now() / 30000)}`;
     if (agendaMemo.stamp !== stamp) {
-      const { time_zone: zone } = store.peek('profile') || {};
-      agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment, zone }) };
+      const outer = reading;
+      reading = new Set(); // 排时间线时还查了各门课的作业，也要记下来：直接用上次排好的那一份时，等于也读了它们
+      const { time_zone: zone } = peek(DATA.profile) || {};
+      agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment, zone }), read: reading };
+      reading = outer;
     }
+    if (reading) agendaMemo.read.forEach((key) => reading.add(key));
     return agendaMemo.list;
   }
 
   let feedMemo = { raw: undefined, list: [] };
   function feedItems() {
-    const raw = store.peek('feed');
+    const raw = peek(DATA.feed);
     if (raw !== feedMemo.raw) feedMemo = { raw, list: newestFirst((raw || []).map((a) => normalizeAnnouncement(a))) };
     return feedMemo.list;
   }
@@ -378,7 +392,7 @@
 
   /** 切回前台、网络恢复、停留久了：旧了的数据更新一遍，「几分钟前」这类字样也跟着走 */
   function renewVisible() {
-    if (document.hidden || !API.isConfigured()) return;
+    if (document.hidden || !API.isConfigured() || base.view === setupView) return;
     paintBase({ renew: true });
     if (detail.open) paintDetail({ renew: true });
     prefetchSoon();
@@ -436,7 +450,8 @@
       for (;;) {
         // 每次重新排：中途换了页面，就先取新页面要用的
         const next = prefetchList().find(([source]) => !tried.has(source.key));
-        if (!next || document.hidden || navigator.onLine === false || config.token !== token || API.isRateLow()) break;
+        // 正在换令牌的话也停下：旧令牌可能已经在 Canvas 里删了，再用它去取会被当成「失效」
+        if (!next || document.hidden || navigator.onLine === false || config.token !== token || base.view === setupView || API.isRateLow()) break;
         tried.add(next[0].key);
         await store.prefetch(...next);
       }
@@ -654,31 +669,23 @@
 
   function draw(area, renew) {
     const sources = new Map();
-    const watching = new Set();
-    const context = {
-      params: area.params,
-      query: area.query,
-      /** 读一份数据；没有或者旧了会自动去取，取回来后这一块重画 */
-      use(source) {
-        sources.set(source.key, source);
-        watching.add(source.key);
-        return store.use(source, { renew });
-      },
-      /** 有就用，没有也不去取；变了同样会重画 */
-      peek(source) {
-        watching.add(source.key);
-        return store.peek(source.key);
-      },
+    /** 读一份数据；没有或者旧了会自动去取 */
+    const use = (source) => {
+      sources.set(source.key, source);
+      reading.add(source.key);
+      return store.use(source, { renew });
     };
+    reading = new Set();
     let out;
     try {
-      out = area.view(context);
+      out = area.view({ params: area.params, query: area.query, use });
     } catch (err) {
       console.error(err);
       const box = errorBox({ message: '这一页没能显示出来', kind: 'broken' });
       out = { title: '出错了', html: area === base ? page(box) : box };
     }
-    Object.assign(area, { sources, watching, title: out.title || '' });
+    Object.assign(area, { sources, watching: reading, title: out.title || '' });
+    reading = null;
     return out;
   }
 
@@ -696,6 +703,7 @@
   function paintBase({ renew = false, reset = false } = {}) {
     if (base.view === setupView && !reset) return; // 登录表单填到一半不能动
     const out = draw(base, renew);
+    if (base.view !== setupView) [DATA.courses, DATA.profile].forEach((source) => store.use(source, { renew })); // 每一页都有的侧栏、角标、头像要用
     if (reset) app.innerHTML = out.html;
     else patch(app, out.html);
     showBusy(base, app);
@@ -706,8 +714,9 @@
     const focus = base.scrollToId && document.getElementById(base.scrollToId);
     if (focus) {
       base.scrollToId = '';
-      focus.open = true; // 原位更新不动折叠状态，点名要看的模块得自己打开
-      setTimeout(() => focus.scrollIntoView({ block: 'start', behavior: smooth() }), 60);
+      const box = focus.closest('details');
+      box.open = true; // 原位更新不动折叠状态，点名要看的模块得自己打开
+      setTimeout(() => focus.scrollIntoView({ block: focus === box ? 'start' : 'center', behavior: smooth() }), 60);
     }
   }
 
@@ -732,7 +741,7 @@
       query: route.query,
       nav: matched.nav,
       courseId: matched.view === courseView ? matched.params[0] : null,
-      scrollToId: route.query.get('module') ? `module-${route.query.get('module')}` : '',
+      scrollToId: route.query.get('item') ? 'module-target' : route.query.get('module') ? `module-${route.query.get('module')}` : '',
     });
     state.courseFilter = '';
     want.page = 0;
@@ -747,8 +756,8 @@
       $($('#f-base').value ? '#f-token' : '#f-base').focus({ preventScroll: true });
       return void prefillAddress();
     }
-    // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上
-    if (document.activeElement === document.body) app.focus({ preventScroll: true });
+    // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上。刚打开时不用，第一下 Tab 该落在「跳到主要内容」上
+    if (state.touched && document.activeElement === document.body) app.focus({ preventScroll: true });
     prefetchSoon();
   }
 
@@ -783,7 +792,7 @@
 
     const list = courses();
     const tab = base.courseId ? courseTab(base.query) : 'overview';
-    const profile = store.peek('profile');
+    const profile = peek(DATA.profile);
     const themeIcon = { auto: 'monitor', light: 'sun', dark: 'moon' }[config.theme || 'auto'];
 
     patch(sidebar, `
@@ -829,7 +838,7 @@
         ${actions}
         <button class="icon-btn only-mobile" data-action="search" type="button" aria-label="搜索">${icon('search')}</button>
         <button class="icon-btn" data-action="refresh" type="button" aria-label="刷新数据" title="刷新">${icon('refresh')}</button>
-        <a class="avatar-btn only-mobile" href="#/me" aria-label="我的与设置">${avatarHtml(store.peek('profile'), 32)}</a>
+        <a class="avatar-btn only-mobile" href="#/me" aria-label="我的与设置">${avatarHtml(peek(DATA.profile), 32)}</a>
       </div>
     </header>`;
   }
@@ -929,7 +938,6 @@
     return code ? `<span class="ctag" style="--c:${colorOf(courseId)}">${esc(code)}</span>` : '';
   }
 
-  /** 附件列表：作业的附件、自己交的文件、公告的附件 */
   /** 附件链接的属性。地址要登录 Canvas 才打得开的，改成点的时候再去取一个能直接下载的 */
   function fileAttrs(url) {
     const href = linkHref(url);
@@ -939,6 +947,7 @@
     return `href="${esc(href)}" ${how}`;
   }
 
+  /** 附件列表：作业的附件、自己交的文件、公告的附件 */
   function fileList(files) {
     const rows = (files || []).filter(Boolean).map((f) => {
       const attrs = fileAttrs(f.url);
@@ -1101,7 +1110,7 @@
       const profile = await API.testConnection(login);
       // 能用，这才换上。还是同一个人的话，上次的数据接着用；换了人就全部清掉
       const renewing = API.isConfigured();
-      const samePerson = address === config.baseUrl && (store.peek('profile') || {}).id === profile.id;
+      const samePerson = address === config.baseUrl && (peek(DATA.profile) || {}).id === profile.id;
       const target = state.returnTo || '#/home';
       API.cancelAll();
       API.setConfig(login);
@@ -1124,7 +1133,7 @@
 
   /* ============================ 页面：今天 ============================ */
 
-  function todayView({ use, peek }) {
+  function todayView({ use }) {
     const now = new Date();
     const profile = use(DATA.profile);
     const courseRes = use(DATA.courses);
@@ -1262,7 +1271,7 @@
       </div>`).join('')}</div>`;
   }
 
-  const TYPE_ICON = { 作业: 'pen', 测验: 'quiz', 讨论: 'chat', 日程: 'event', 公告: 'megaphone', 页面: 'page', 备忘: 'pen', 互评: 'chat', 事项: 'pen' };
+  const TYPE_ICON = { 作业: 'pen', 测验: 'quiz', 讨论: 'chat', 日程: 'event', 页面: 'page', 备忘: 'pen', 互评: 'chat', 事项: 'pen' };
 
   function agendaRow(item, now) {
     let time;
@@ -1332,7 +1341,7 @@
 
   /* ============================ 页面：课程列表 ============================ */
 
-  function coursesView({ use, peek }) {
+  function coursesView({ use }) {
     const res = use(DATA.courses);
     const all = courses();
     // 卡片上的「下一项」先看时间线；各门课的作业列表到了再补全，变了会跟着重画
@@ -1384,7 +1393,7 @@
 
   /* ============================ 页面：课程详情 ============================ */
 
-  function courseView({ params, query, use, peek }) {
+  function courseView({ params, query, use }) {
     const res = use(DATA.courses);
     const course = findCourse(params[0]);
     if (!course) {
@@ -1429,7 +1438,7 @@
             ${COURSE_TABS.map(([key, label]) => `<a data-replace-route class="${tab === key ? 'on' : ''}" ${tab === key ? 'aria-current="page"' : ''} href="${tabHref(course.id, key)}">${label}</a>${key === 'modules' && ed ? edLinkHtml(ed) : ''}`).join('')}
           </nav>
         </header>
-        <div id="course-body" class="course-body" data-course-id="${esc(course.id)}">${body(course, { query, use, peek, ed })}</div>
+        <div id="course-body" class="course-body" data-course-id="${esc(course.id)}">${body(course, { query, use, ed })}</div>
       </div>`,
     };
   }
@@ -1597,10 +1606,11 @@
   const openModules = new Map();
   try { JSON.parse(sessionStorage.getItem(MODULES_KEY) || '[]').forEach(([id, open]) => openModules.set(id, open)); } catch (e) { /* 忽略 */ }
 
-  function modulesBody(course, { query, use, peek }) {
+  function modulesBody(course, { query, use }) {
     const res = use(DATA.modules(course.id));
+    use(DATA.assignments(course.id)); // 每一项的截止日期、交了没有，测验对应哪个作业，都要从这里看；取不到也不影响列出模块
     const focusId = query.get('module');
-    peek(DATA.assignments(course.id)); // 测验要靠作业列表对应到站内页面
+    const itemId = query.get('item');
     return staleNote(res) + show(res, (modules) => {
       const list = modules.filter(Boolean);
       if (!list.length) return emptyState('layers', '还没有课程模块', '老师整理好资料后会出现在这里');
@@ -1608,27 +1618,34 @@
         <div class="module-tools"><button class="btn btn-ghost btn-sm" data-action="modules-toggle" type="button">全部展开 / 收起</button></div>
         <div class="stack">${list.map((m, index) => {
           const focus = String(m.id) === focusId;
-          const open = focus || (openModules.has(String(m.id)) ? openModules.get(String(m.id)) : index === 0);
+          const holdsItem = !!itemId && present(m.items).some((i) => String(i.id) === itemId);
+          const open = focus || holdsItem || (openModules.has(String(m.id)) ? openModules.get(String(m.id)) : index === 0);
           const count = Array.isArray(m.items) ? present(m.items).filter((i) => String(i.type).toLowerCase() !== 'subheader').length : m.items_count || 0;
           const opens = parseDate(m.unlock_at);
           const locked = m.state === 'locked' ? (opens && opens > new Date() ? `${fmtDateTime(opens)} 开放` : '未开放') : '';
+          // 没有完成要求的模块 Canvas 也算「completed」，那种不用说
+          const finished = m.state === 'completed' && present(m.items).some((i) => i.completion_requirement);
+          const before = locked ? list.filter((x) => x.state !== 'completed' && present(m.prerequisite_module_ids).some((id) => String(id) === String(x.id))) : [];
           return `<details class="card module ${focus ? 'module-focus' : ''}" id="module-${esc(m.id)}" ${open ? 'open' : ''}>
             <summary>
               <span class="module-name">${esc(m.name || `模块 ${index + 1}`)}</span>
-              ${locked ? chip('muted', locked) : ''}
+              ${locked ? chip('muted', locked) : finished ? chip('ok', '已完成') : ''}
               <span class="module-count">${count} 项</span>
               ${icon('down', 'module-caret')}
             </summary>
-            <div class="module-items">${moduleItemsHtml(m, count, course)}</div>
+            <div class="module-items">
+              ${before.length ? `<p class="empty-inline module-empty">要先完成${esc(before.map((x) => `「${x.name}」`).join('、'))}，这个模块才会开放</p>` : ''}
+              ${moduleItemsHtml(m, count, course, itemId)}
+            </div>
           </details>`;
         }).join('')}</div>
         ${modules.truncated ? '<p class="empty-inline">模块较多，只显示了前一部分</p>' : ''}`;
     });
   }
 
-  function moduleItemsHtml(m, count, course) {
+  function moduleItemsHtml(m, count, course, itemId) {
     const items = present(m.items);
-    if (items.length) return items.map((item) => moduleItemRow(item, course)).join('');
+    if (items.length) return items.map((item) => moduleItemRow(item, course, String(item.id) === itemId)).join('');
     if (!count) return '<p class="empty-inline module-empty">这个模块还没有内容</p>';
     return `<p class="empty-inline module-empty">有 ${count} 项内容没加载出来。<button class="link-btn" data-action="refresh" type="button">刷新试试</button>，或<a class="link-btn" href="${esc(canvasHref(`/courses/${course.id}/modules/${m.id}`))}" target="_blank" rel="noopener">在 Canvas 里看</a></p>`;
   }
@@ -1638,6 +1655,17 @@
     const raw = String((item && item.url) || '').split('/pages/')[1] || '';
     const clean = raw.split(/[?#]/)[0];
     try { return decodeURIComponent(clean); } catch (e) { return clean; }
+  }
+
+  /** 模块里的作业、测验、计分讨论，在作业列表里是哪一条 */
+  function moduleAssignment(item, course) {
+    const same = (id) => id != null && String(id) === String(item.content_id);
+    const find = {
+      assignment: (a) => same(a.id),
+      quiz: (a) => same(a.quiz_id),
+      discussion: (a) => !!a.discussion_topic && same(a.discussion_topic.id),
+    }[String(item.type).toLowerCase()];
+    return (find && peekList(DATA.assignments(course.id)).find(find)) || null;
   }
 
   /** 模块里的一项能不能在这里打开：能就返回 { route } 或 { file }，不能返回 null */
@@ -1651,15 +1679,26 @@
     if (type === 'assignment' && item.content_id) return { route: routeFor({ kind: 'assignment', courseId: course.id, id: item.content_id }) };
     if (type === 'discussion' && item.content_id) return { route: routeFor({ kind: 'announcement', courseId: course.id, id: item.content_id }) };
     if (type === 'quiz') {
-      const a = peekList(DATA.assignments(course.id)).find((x) => x.quiz_id != null && String(x.quiz_id) === String(item.content_id));
+      const a = moduleAssignment(item, course);
       return a ? { route: routeFor({ kind: 'assignment', courseId: course.id, id: a.id }) } : null;
     }
     if (type === 'externalurl') {
       const target = internalTarget(item.external_url || item.url, API.canvasOrigin());
-      if (target && target.kind === 'file') return { file: target.id };
-      return target ? { route: routeFor(target) } : null;
+      if (!target) return null;
+      if (target.kind === 'file') return { file: target.id };
+      // 指向模块里另一项的，只指过去，不接着往下追：两项互相指着的话就没完没了
+      return { route: target.kind === 'moduleItem' ? moduleItemHref(target.courseId, target.id) : routeFor(target) };
     }
     return null;
+  }
+
+  const moduleItemHref = (courseId, itemId) => `#/course/${courseId}?tab=modules&item=${itemId}`;
+
+  /** 老师贴的「模块里某一项」的链接：能在这里打开就直接打开；打不开的（文件、别的网站、还没取到）到模块里把它指出来 */
+  function moduleItemRoute(courseId, itemId) {
+    const item = peekList(DATA.modules(courseId)).flatMap((m) => present(m.items)).find((i) => String(i.id) === String(itemId));
+    const target = item && moduleTarget(item, { id: courseId });
+    return (target && target.route) || moduleItemHref(courseId, itemId);
   }
 
   const MODULE_TYPES = {
@@ -1667,26 +1706,52 @@
     discussion: ['讨论', 'chat'], externaltool: ['工具', 'external'], externalurl: ['链接', 'link'],
   };
 
-  function moduleItemRow(item, course) {
+  /** 老师给这一项设的完成要求。「看过」「标记完成」只认在 Canvas 里做的：这里只读，不会替人打勾 */
+  function requirementText({ type, min_score: score, min_percentage: percent }) {
+    if (type === 'min_score' && score != null) return `要拿到 ${formatScore(score)} 分`;
+    if (type === 'min_percentage' && percent != null) return `要拿到 ${formatScore(percent)}%`;
+    return { must_view: '要在 Canvas 里看过', must_submit: '要提交', must_contribute: '要发言', must_mark_done: '要在 Canvas 里标记完成' }[type] || '有完成要求';
+  }
+
+  /** 每一项下面的小字：什么时候截止、交了没有；老师设了完成要求的，做到没有 */
+  function moduleItemMeta(item, course) {
+    const parts = [];
+    const add = (tone, text) => parts.push(`<span class="${tone}">${esc(text)}</span>`);
+    const a = moduleAssignment(item, course);
+    const st = a ? assignmentStatus(a) : {};
+    const { score } = (a && a.submission) || {};
+    if (st.done) add('t-ok', score != null && a.points_possible > 0 ? `${st.label} ${formatScore(score)}/${formatScore(a.points_possible)}` : zeroPointScore(a) || st.label);
+    else if (st.overdue) add('t-danger', st.label);
+    if (a && !st.done && parseDate(a.due_at)) {
+      const due = dueMeta(a.due_at, { neutral: st.closed });
+      add(`due due-${due.tone}`, due.overdue ? due.label : `${due.label} 截止`);
+    }
+    const rule = item.completion_requirement;
+    if (rule && !rule.completed) add('', requirementText(rule));
+    else if (rule && !st.done) add('t-ok', '已完成');
+    return parts.length ? `<span class="row-meta">${parts.join('')}</span>` : '';
+  }
+
+  function moduleItemRow(item, course, isTarget) {
     const type = String(item.type || '').toLowerCase();
     const title = esc(item.title || '');
     if (type === 'subheader') return `<div class="module-sub">${title}</div>`;
 
-    const indent = item.indent ? ` style="--indent:${Math.min(4, Number(item.indent) || 0)}"` : '';
+    const open = `class="module-item"${isTarget ? ' id="module-target"' : ''}${item.indent ? ` style="--indent:${Math.min(4, Number(item.indent) || 0)}"` : ''}`;
     const [label, ic] = MODULE_TYPES[type] || ['内容', 'link'];
-    const inner = (arrow) => `<span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}</span><span class="mi-type">${label}</span>${arrow ? icon(arrow, 'row-arrow') : ''}`;
+    const inner = (arrow) => `<span class="mi-ico">${icon(ic)}</span><span class="mi-title">${title}${moduleItemMeta(item, course)}</span><span class="mi-type">${label}</span>${arrow ? icon(arrow, 'row-arrow') : ''}`;
     // 外部工具的 external_url 是启动接口，直接打开没用，要从 Canvas 里进
     const outside = linkHref(type === 'externalurl' ? item.external_url || item.html_url : item.html_url);
     const target = moduleTarget(item, course);
 
     if (target && target.file) {
-      return `<button class="module-item" data-action="download-file" type="button" data-file="${esc(target.file)}" data-name="${esc(item.title || '文件')}" data-href="${esc(outside)}"${indent}>${inner('download')}</button>`;
+      return `<button ${open} data-action="download-file" type="button" data-file="${esc(target.file)}" data-name="${esc(item.title || '文件')}" data-href="${esc(outside)}">${inner('download')}</button>`;
     }
     if (target && target.route) {
-      return `<a class="module-item" href="${esc(target.route)}${target.route.includes('?') ? '' : '?from=modules'}"${indent}>${inner('right')}</a>`;
+      return `<a ${open} href="${esc(target.route)}${target.route.includes('?') ? '' : '?from=modules'}">${inner('right')}</a>`;
     }
-    if (outside) return `<a class="module-item" href="${esc(outside)}" target="_blank" rel="noopener"${indent}>${inner('external')}</a>`;
-    return `<div class="module-item"${indent}>${inner('')}</div>`;
+    if (outside) return `<a ${open} href="${esc(outside)}" target="_blank" rel="noopener">${inner('external')}</a>`;
+    return `<div ${open}>${inner('')}</div>`;
   }
 
   /* ---------- 成绩构成：每项占比 + 已得分 ---------- */
@@ -1775,7 +1840,7 @@
               </span>
             </span>
             <span class="gr-num">${x.possible <= 0 ? `<b>${esc(zeroPointScore(x.raw))}</b>` : x.score != null
-              ? `<b>${esc(formatScore(x.score))}</b><small>/ ${esc(formatScore(x.possible))}</small>${x.pct != null ? `<em>${esc(fmtPct(x.pct))}%</em>` : ''}`
+              ? `<b>${esc(formatScore(x.score))}</b><small>/ ${esc(formatScore(x.possible))}</small><em>${esc(fmtPct((x.score / x.possible) * 100))}%</em>`
               : `<small>满分 ${esc(formatScore(x.possible))}</small>`}</span>
           </a>`;
         }).join('')}</div>
@@ -1846,7 +1911,7 @@
 
   /* ============================ 页面：成绩 ============================ */
 
-  function gradesView({ use, peek }) {
+  function gradesView({ use }) {
     const res = use(DATA.courses);
     const list = courses();
 
@@ -2115,9 +2180,8 @@
     media_recording: '音视频', student_annotation: '在线批注', external_tool: '外部工具', on_paper: '纸质', none: '无需提交', not_graded: '不计分',
   };
 
-  function assignmentDetail({ params: [courseId, id], use, peek }) {
+  function assignmentDetail({ params: [courseId, id], use }) {
     const res = use(DATA.assignment(courseId, id));
-    peek(DATA.assignments(courseId));
     // 完整内容没到之前，先用手上的那一条垫着：作业列表里的少了评语，成绩分组里的连作业说明也没有
     const a = res.data || cachedAssignment(courseId, id);
     const href = canvasHref((a && a.html_url) || `/courses/${courseId}/assignments/${id}`);
@@ -2231,7 +2295,7 @@
     const assessed = rows.some((r) => r.points != null || r.rating || r.comment);
     const scored = rows.some((r) => r.points != null);
     const sum = (pick) => rows.reduce((total, r) => total + ((r.counts && pick(r)) || 0), 0);
-    const max = settings.hide_points ? 0 : sum((r) => r.max);
+    const max = settings.hide_points || settings.hide_score_total ? 0 : sum((r) => r.max); // 老师可以选不给学生看分数，或者不给看总分
 
     return `<section class="detail-section" data-key="rubric">
       <div class="detail-section-head">
@@ -2260,7 +2324,7 @@
   }
 
   function commentsHtml(sub) {
-    const me = store.peek('profile');
+    const me = peek(DATA.profile);
     const comments = present(sub.submission_comments).map((c) => {
       const media = c.media_comment && linkHref(c.media_comment.url);
       return {
@@ -2337,14 +2401,19 @@
     };
   }
 
-  function announcementDetail({ params: [courseId, id], use, peek }) {
+  const FROM_ANNOUNCEMENTS = new Set(['today', 'feed', 'announcements', 'overview']);
+
+  function announcementDetail({ params: [courseId, id], query, use }) {
     const listed = [...(peek(DATA.announcements(courseId)) || []), ...(peek(DATA.feed) || [])].find((a) => String(a.id) === id);
     const res = listed ? { data: listed } : use(DATA.topic(courseId, id));
     const a = normalizeAnnouncement(res.data || {}, courseId);
-    // 模块里的讨论也从这里打开，和公告是同一种东西，只是能回复
-    const discussion = !!res.data && res.data.is_announcement === false;
+    // 模块里的讨论也从这里打开，和公告是同一种东西，只是能回复。
+    // is_announcement 不在 Canvas 的文档里，没给的话看是从哪里点进来的：公告栏目里找不到的，多半是讨论
+    const { is_announcement: flag, assignment_id: assignmentId } = res.data || {};
+    const discussion = !!res.data && !listed && (typeof flag === 'boolean' ? !flag : !FROM_ANNOUNCEMENTS.has(query.get('from')));
     const kind = discussion ? '讨论' : '公告';
     const replies = discussion && Number(res.data.discussion_subentry_count);
+    const graded = discussion && assignmentId != null ? cachedAssignment(courseId, assignmentId) || res.data.assignment : null;
     const href = canvasHref(a.htmlUrl || `/courses/${courseId}/discussion_topics/${id}`);
     return {
       title: res.data ? a.title : kind,
@@ -2353,6 +2422,7 @@
         <p class="eyebrow">${icon(discussion ? 'chat' : 'megaphone')} ${kind}</p>
         <h1 tabindex="-1">${esc(a.title)}</h1>
         <p class="detail-meta">${a.author ? `${icon('user')} ${esc(a.author)} · ` : ''}${esc(fmtDateTime(a.postedAt))}</p>
+        ${graded ? `<div class="card list attach-list">${assignmentRow({ ...graded, name: '这个讨论计分' }, { id: courseId }, 'modules')}</div>` : ''}
         ${lockNote(raw, '内容')}
         ${a.message || !raw.locked_for_user ? richText(a.message, courseId, '没有正文。') : ''}
         ${fileList(raw.attachments)}
@@ -2624,7 +2694,7 @@
       toast({ auto: '外观：跟随系统', light: '外观：浅色', dark: '外观：深色' }[next]);
     },
     'copy-ics': async () => {
-      const done = await copyText(calendarFeedUrl(store.peek('profile')));
+      const done = await copyText(calendarFeedUrl(peek(DATA.profile)));
       toast(done ? '订阅链接已复制' : '复制失败，长按上面的地址手动复制', done ? 'ok' : 'danger');
     },
     'mark-all-read': () => {
@@ -2653,10 +2723,12 @@
       return undefined;
     },
     'clear-cache': () => {
+      if (navigator.onLine === false) return void toast('现在离线，清掉就什么都看不到了，联网后再清', 'danger');
       store.clear();
       state.feedIds = null;
       paintBase({ renew: true });
       toast('本地缓存已清除', 'ok');
+      return undefined;
     },
     logout,
   };

@@ -44,6 +44,8 @@ function createTest(browser) {
     /** 起一套：假 Canvas + 本地服务。返回 { app, base, mock, stop, start }，后两个用来演示断网和恢复 */
     async serve({ data, ...options } = {}) {
       const mock = await createMock({ data });
+      const slow = Number(process.env.SLOW); // SLOW=300：每个接口随机慢 0～300 毫秒，看检查有没有抢在数据前面
+      if (slow) mock.delay = () => Math.random() * slow;
       const site = { mock, base: mock.url, app: '', server: null };
       let port = 0;
       site.start = async () => {
@@ -95,8 +97,11 @@ function createTest(browser) {
     /** 数据是陆续到的，页面边到边画：等某块内容出现，等不到就算失败 */
     appears: (page, selector, hasText) => page.locator(selector, { hasText }).first().waitFor().then(() => true, () => false),
 
-    /** 等某个条件成立（在浏览器里判断），等不到就算失败 */
-    becomes: (page, check, arg) => page.waitForFunction(check, arg).then(() => true, () => false),
+    /** 等某个条件成立（在浏览器里判断），等不到就算失败。不能用 async 函数：没等出结果就会当成已经成立 */
+    becomes(page, check, arg) {
+      if (check.constructor.name === 'AsyncFunction') throw new Error('becomes 的条件不能是 async 函数');
+      return page.waitForFunction(check, arg).then(() => true, () => false);
+    },
 
     text: async (page, selector) => ((await page.textContent(selector)) || '').replace(/\s+/g, ' ').trim(),
 
@@ -132,7 +137,8 @@ export async function runScenarios(scenarios, options = {}) {
   await fs.mkdir(SHOTS, { recursive: true });
   // 上次出错时拍的已经过时了，留着会误导人
   for (const file of await fs.readdir(SHOTS)) if (file.startsWith('出错-')) await fs.rm(path.join(SHOTS, file));
-  const browser = await launchChromium(options);
+  // 测试只和本机说话。不走系统代理：点外部链接时浏览器会提前去连，别让它真的连出去
+  const browser = await launchChromium({ ...options, args: ['--no-proxy-server'] });
   const queue = Object.entries(scenarios);
   const all = [];
   const worker = async () => {
