@@ -111,7 +111,8 @@ export async function downloads(t) {
   await click();
   t.ok(await t.appears(page, '.toast.show.toast-danger', '网络') && context.pages().length === 1, '断网时只说连不上，不打开一个空白页');
   await site.start();
-  mock.token = 'another-token-abcdef0123456789';
+  // 只让这一个请求碰到：真把令牌换掉的话，后台的预取可能抢先发现，还没点就回登录页了
+  mock.failing = (path) => (/\/files\//.test(path) ? 'expired' : undefined);
   await click();
   t.ok(await t.appears(page, '#setup-form .note', '令牌已失效'), '点下载时才发现令牌失效：回到登录页');
 }
