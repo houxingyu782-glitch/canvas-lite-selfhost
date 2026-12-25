@@ -52,37 +52,40 @@
   color-scheme: light;
 }
 
-[data-theme="dark"] {
-  --bg: #0d1017;
-  --surface: #151922;
-  --surface-2: #1a1f2a;
-  --surface-3: #222836;
-  --hover: #1d2230;
-  --text: #e8ebf2;
-  --text-2: #c5cad6;
-  --muted: #98a0b1;
-  --faint: #878fa1;
-  --border: #242a37;
-  --border-strong: #313848;
-  --accent: #8b8ff8;
-  --accent-hover: #a2a6fb;
-  --accent-soft: #1f2242;
-  --accent-text: #aeb1ff;
-  --on-accent: #0d1017;
-  --ok: #4ade80;
-  --ok-soft: #10261b;
-  --warn: #fbbf24;
-  --warn-soft: #2a2110;
-  --danger: #f87171;
-  --danger-soft: #2c1517;
-  --info: #38bdf8;
-  --info-soft: #0e2231;
-  --star: #f59e0b;
-  --ink: 70%;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 10px 30px -14px rgba(0, 0, 0, 0.7);
-  --shadow-lg: 0 30px 70px -20px rgba(0, 0, 0, 0.85);
-  color-scheme: dark;
+/* 只给屏幕用：深色模式下打印，照样是白纸黑字 */
+@media screen {
+  [data-theme="dark"] {
+    --bg: #0d1017;
+    --surface: #151922;
+    --surface-2: #1a1f2a;
+    --surface-3: #222836;
+    --hover: #1d2230;
+    --text: #e8ebf2;
+    --text-2: #c5cad6;
+    --muted: #98a0b1;
+    --faint: #878fa1;
+    --border: #242a37;
+    --border-strong: #313848;
+    --accent: #8b8ff8;
+    --accent-hover: #a2a6fb;
+    --accent-soft: #1f2242;
+    --accent-text: #aeb1ff;
+    --on-accent: #0d1017;
+    --ok: #4ade80;
+    --ok-soft: #10261b;
+    --warn: #fbbf24;
+    --warn-soft: #2a2110;
+    --danger: #f87171;
+    --danger-soft: #2c1517;
+    --info: #38bdf8;
+    --info-soft: #0e2231;
+    --star: #f59e0b;
+    --ink: 70%;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 10px 30px -14px rgba(0, 0, 0, 0.7);
+    --shadow-lg: 0 30px 70px -20px rgba(0, 0, 0, 0.85);
+    color-scheme: dark;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -996,8 +999,10 @@ html.panel-dock .gc-top .gh-side { display: flex; flex-wrap: wrap; gap: 4px 14px
 .rich-text img { height: auto; border-radius: 8px; }
 .rich-text img.equation { vertical-align: middle; border-radius: 0; }
 /* 老师的图多半是照着白底做的，透明底的图和公式在深色背景上会看不见 */
-[data-theme="dark"] .rich-text img { background: #fff; }
-[data-theme="dark"] .rich-text img.equation { background: none; filter: invert(1); }
+@media screen {
+  [data-theme="dark"] .rich-text img { background: #fff; }
+  [data-theme="dark"] .rich-text img.equation { background: none; filter: invert(1); }
+}
 .rich-text video { display: block; max-width: 100%; height: auto; border-radius: 8px; background: #000; }
 .rich-text audio { display: block; width: 100%; max-width: 420px; }
 .rich-text figcaption, .rich-text caption { padding: 6px 0; font-size: 13px; color: var(--muted); text-align: left; }
@@ -1164,6 +1169,19 @@ html.no-chrome .app { margin: 0 !important; padding: 0 !important; }
   .module summary:active, .module-item:active, .setting-row.as-button:active, .help-row summary:active, .fold > summary:active,
   .quick:active, .sb-nav a:active, .sb-courses a:active, .sb-user:active { background: var(--hover); }
   .row:has(> .row-main .row-cover:active) { background: var(--hover); }
+}
+
+/* 打印、存成 PDF：只印内容。开着详情就印详情（整篇，不是露在屏幕上的那一截），不然印当前这一页 */
+@media print {
+  body { background: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; } /* 浏览器默认不印底色：进度条会空掉，深底上的白字会看不见 */
+  .sidebar, .tabbar, .toast, .panel-scrim, .palette, .sheet, .icon-btn, .avatar-btn, .ch-switch, .switch, .module-tools, .panel-cta, html.panel-open .shell { display: none !important; }
+  body.has-chrome .app, html.panel-dock body.has-chrome .app { margin: 0; padding: 0; }
+  html.panel-open:not(.panel-dock) { overflow: visible; }
+  .panel, html.panel-dock .panel { position: static; display: block; width: auto; border: 0; box-shadow: none; transform: none; opacity: 1; }
+  .panel-body { overflow: visible; }
+  .panel-bar { position: static; padding-left: 20px; }
+  .row, .module-item, .facts > div, .rubric-row, .comment-item, .rich-text :is(img, tr, pre) { break-inside: avoid; }
+  h1, h2, h3, .section-head, .ag-head, .gg-bar, .gg-note { break-after: avoid; }
 }
 
 /* 不认识 color-mix 的旧浏览器（iOS 16.1 及以前）：没有底色、字看不清的几处换成实色。

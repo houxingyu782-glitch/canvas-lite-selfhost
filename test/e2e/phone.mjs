@@ -81,11 +81,11 @@ export async function phone(t) {
 
   t.step('成绩');
   await page.click('#tabbar a[data-nav="grades"]');
-  await page.waitForSelector('.grade-hero');
+  const recent = await t.appears(page, '#app .row', 'Reading Response: Clean Code');
   body = await page.textContent('#app');
   t.ok(body.includes('84.27'), '已出分课程平均分 84.27');
   t.ok(body.includes('构成估算'), '成绩页显示构成估算');
-  t.ok(body.includes('Reading Response: Clean Code'), '最近出分列出已评分作业');
+  t.ok(recent, '最近出分列出已评分作业');
   await t.shot(page, '06-grades.png');
   await page.locator('.grade-courses .grade-row', { hasText: 'Introduction to Programming' }).click();
   await page.waitForURL('**/#/course/101?tab=grades');

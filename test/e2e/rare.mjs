@@ -30,14 +30,15 @@ export async function rareFeedback(t) {
   const page = await (await t.browser(site)).newPage();
 
   t.step('评分细则');
+  // 先出来的是「评分标准」，老师打的分到了才变成「评分细则」
   await page.goto(`${site.app}/#/course/101/a/5003`);
-  await page.waitForSelector('#panel .rubric-list');
+  await t.appears(page, '#panel [data-key="rubric"] h2', '评分细则');
   const rubric = await t.text(page, '#panel [data-key="rubric"]');
   t.ok(rubric.includes('基本到位') && rubric.includes('可以再展开对比一下命名规范') && !/\d+ \/ \d+|满分/.test(rubric) && await page.locator('#panel .rubric-bar').count() === 0,
     '老师不给看分数时，只写评价和评语，不写分数');
   t.ok(rubric.includes('课堂表现') && rubric.includes('发言很积极'), '老师临时加的一项也列出来');
   await page.goto(`${site.app}/#/course/101/a/5002`);
-  await page.waitForSelector('#panel .rubric-list');
+  await t.appears(page, '#panel .rubric-score', '42 / 50');
   t.ok(await page.locator('#panel [data-key="rubric"] .detail-section-meta').count() === 0 && (await t.text(page, '#panel .rubric-score')) === '42 / 50', '老师不给看总分时，只写每一项的');
 
   t.step('评语');
@@ -101,8 +102,9 @@ export async function rareMoments(t) {
   const paper = { due_at: later(-86400), points_possible: 10 };
   data.planner.push({ ...planned, plannable_id: 5010, plannable_date: paper.due_at, plannable: { id: 5010, title: '课堂练习', ...paper }, html_url: '/courses/101/assignments/5010' });
   data.assignments[101].push({ ...soon, id: 5010, name: '课堂练习', submission_types: ['on_paper'], ...paper });
-  // 还有 40 秒截止的
+  // 还有 40 秒截止的，说明很长
   soon.due_at = later(40);
+  soon.description += many(60, (i) => `<p>第 ${i} 条要求</p>`).join('');
   Object.assign(planned, { plannable_date: soon.due_at, plannable: { ...planned.plannable, due_at: soon.due_at } });
   const site = await t.serve({ data });
   const context = await t.browser(site, { device: 'desktop' });
@@ -136,6 +138,20 @@ export async function rareMoments(t) {
   t.ok(await t.becomes(page, () => document.getElementById('shell').inert && !document.getElementById('panel-scrim').hidden), '拖窄以后：详情盖在上面，底下的点不到');
   await page.setViewportSize({ width: 1440, height: 900 });
   t.ok(await t.becomes(page, () => !document.getElementById('shell').inert && document.getElementById('panel-scrim').hidden), '拖宽又变回并排');
+
+  t.step('打印');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.emulateMedia({ media: 'print' });
+  const printed = () => page.evaluate(() => {
+    const shown = (selector) => document.querySelector(selector).getClientRects().length > 0;
+    const body = document.getElementById('panel-body');
+    return { list: shown('#app'), chrome: shown('#sidebar') || shown('#panel .icon-btn'), detail: shown('#panel h1'), whole: body.scrollHeight === body.clientHeight, ink: getComputedStyle(document.body).color };
+  });
+  t.ok(JSON.stringify(await printed()) === '{"list":false,"chrome":false,"detail":true,"whole":true,"ink":"rgb(21, 23, 28)"}', '开着详情时印整篇详情，不印列表和按钮；深色模式也印成白纸黑字');
+  await page.keyboard.press('Escape');
+  await t.becomes(page, () => document.getElementById('panel').hidden);
+  t.ok(await page.evaluate(() => document.getElementById('app').getClientRects().length > 0 && getComputedStyle(document.getElementById('app')).marginLeft === '0px'), '没开详情时印当前这一页，左边不留侧栏的空');
+  await page.emulateMedia({ media: null });
 
   t.step('页面一直开着');
   const other = await context.newPage();
