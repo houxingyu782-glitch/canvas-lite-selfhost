@@ -121,7 +121,7 @@ export async function settings(t) {
   const context = await t.browser(site, { device: 'desktop' });
   const page = await context.newPage();
   const courses = () => t.becomes(page, () => document.querySelectorAll('#course-links a').length === 4);
-  const saved = () => page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('canvas-lite.data.')).length);
+  const saved = () => page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('canvas-lite.data.')));
 
   t.step('设置页');
   await page.goto(`${site.app}/#/me`);
@@ -132,7 +132,9 @@ export async function settings(t) {
   await context.setOffline(true);
   const before = await saved();
   await page.click('[data-action="clear-cache"]');
-  t.ok(await t.appears(page, '.toast.show', '联网后再清') && await saved() === before, '离线时不让清：清掉就什么都看不到了');
+  const told = await t.appears(page, '.toast.show', '联网后再清');
+  const left = await saved(); // 断网前发出去的预取可能刚好这时存进来，只会多不会少
+  t.ok(told && before.length && before.every((key) => left.includes(key)), '离线时不让清：清掉就什么都看不到了');
   await page.click('[data-action="hard-reload"]');
   t.ok(await t.appears(page, '.toast.show', '联网后再更新'), '离线时也不让强制更新');
   await context.setOffline(false);

@@ -95,7 +95,7 @@ export async function phone(t) {
 
   t.step('成绩');
   await page.click('#tabbar a[data-nav="grades"]');
-  const recent = await t.appears(page, '#app .row', 'Reading Response: Clean Code');
+  const recent = await t.appears(page, '#app .row', 'Reading Response: Clean Code') && await t.appears(page, '.grade-courses .grade-row', '构成估算 86%');
   body = await page.textContent('#app');
   t.ok(body.includes('84.27'), '已出分课程平均分 84.27');
   t.ok((await t.text(page, '.ph-sub')) === '3 / 4 门已出成绩' && (await t.text(page, '.grade-overview .gh-side')) === '最高PHYS 121 · 91.1%', '几门出了成绩、哪门最高');
