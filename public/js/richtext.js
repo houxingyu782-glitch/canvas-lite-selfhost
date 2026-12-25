@@ -50,12 +50,11 @@
 
   /** 把 Canvas 站内链接识别成可以在这里打开的目标；认不出来返回 null */
   function internalTarget(rawUrl, origin) {
-    if (!rawUrl || !origin) return null;
     let url;
     try {
       url = new URL(rawUrl, origin);
     } catch (e) {
-      return null;
+      return null; // 地址看不懂，或者还不知道是哪所学校
     }
     if (url.origin !== origin) return null;
     const path = url.pathname.replace(/\/+$/, '');
@@ -107,7 +106,7 @@
 
     const cleanAttributes = (el, tag) => {
       const allowed = COMMON.concat(TAGS[tag]);
-      const anchor = el.id || (tag === 'A' && el.getAttribute('name')) || '';
+      const anchor = el.id || (tag === 'A' && el.getAttribute('name'));
       const href = el.getAttribute('href') || '';
       for (const { name } of Array.from(el.attributes)) {
         if (!allowed.includes(name)) el.removeAttribute(name);
@@ -115,18 +114,17 @@
       // 锚点加前缀：正文里的 id 不能和界面自己的 id 撞上
       if (anchor) el.id = `rt-${anchor}`;
       for (const name of ['src', 'poster']) {
-        if (!el.hasAttribute(name)) continue;
         const url = safeUrl(el.getAttribute(name), base, MEDIA_PROTOCOLS);
         if (url) el.setAttribute(name, url);
         else el.removeAttribute(name);
       }
       for (const name of ['width', 'height']) {
-        if (el.hasAttribute(name) && !/^\d{1,4}$/.test(el.getAttribute(name))) el.removeAttribute(name);
+        if (!/^\d{1,4}$/.test(el.getAttribute(name))) el.removeAttribute(name);
       }
       if (tag === 'A') cleanLink(el, href);
       if (tag === 'IMG') {
         // Canvas 的公式是一张黑字透明底的图，深色模式下要反色才看得见
-        if (/\/equation_images\//.test(el.getAttribute('src') || '')) el.className = 'equation';
+        if (/\/equation_images\//.test(el.getAttribute('src'))) el.className = 'equation';
         el.setAttribute('loading', 'lazy');
         el.setAttribute('decoding', 'async');
         el.setAttribute('referrerpolicy', 'no-referrer');
@@ -161,7 +159,7 @@
       }
       a.setAttribute('data-internal', '1');
       a.setAttribute('data-kind', target.kind);
-      a.setAttribute('data-course', target.courseId || courseId || '');
+      a.setAttribute('data-course', target.courseId || courseId);
       if (target.slug) a.setAttribute('data-slug', target.slug);
       if (target.id) a.setAttribute('data-id', target.id);
       if (target.tab) a.setAttribute('data-tab', target.tab);
@@ -178,7 +176,7 @@
         const tag = node.nodeName;
         if (node.namespaceURI !== HTML_NS) {
           // SVG、MathML 里能藏脚本，只留文字
-          node.replaceWith(doc.createTextNode(node.nodeName.toLowerCase() === 'math' ? node.getAttribute('alttext') || node.textContent : ''));
+          node.replaceWith(doc.createTextNode(node.nodeName === 'math' ? node.getAttribute('alttext') || node.textContent : ''));
         } else if (DROP.has(tag)) {
           node.remove();
         } else if (EMBED.has(tag)) {
@@ -211,8 +209,8 @@
     doc.querySelectorAll('script, style').forEach((node) => node.remove());
     // 段落、换行、表格之间补空格，免得前后两句粘在一起
     doc.querySelectorAll('br, p, div, li, tr, td, th, h1, h2, h3, h4, h5, h6').forEach((node) => node.after(' '));
-    const text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
-    return max && text.length > max ? `${text.slice(0, max)}…` : text;
+    const text = doc.body.textContent.replace(/\s+/g, ' ').trim();
+    return text.length > max ? `${text.slice(0, max)}…` : text;
   }
 
   global.CanvasRichText = { sanitize, toText, internalTarget, safeUrl };

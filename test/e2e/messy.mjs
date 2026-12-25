@@ -59,7 +59,8 @@ export async function messy(t) {
   t.ok(await t.appears(page, '#module-401 .module-item', '截止'), '作业、测验、计分讨论写着什么时候截止');
   t.ok(/^Design Report 1\s*缺交\s*(昨天 \d\d:\d\d 已截止|已截止 \d 天)\s*要提交\s*作业$/.test(await item('Design Report 1')), '缺交的标红，写着截止几天了、老师要求提交');
   t.ok(/^Week 5 Discussion\s*\S+ \d\d:\d\d 截止\s*要发言\s*讨论$/.test(await item('Week 5 Discussion')), '计分讨论写着截止时间和要求');
-  t.ok(/^课程大纲\s*要打开看过\s*页面$/.test(await item('课程大纲')) && /REVISED\.pdf\s*已完成\s*文件$/.test(await item('Unit_of_Study')), '页面和文件写着完成要求做到没有');
+  t.ok(/^课程大纲\s*要在 Canvas 里看过\s*页面$/.test(await item('课程大纲')) && /REVISED\.pdf\s*已完成\s*文件$/.test(await item('Unit_of_Study')), '页面和文件写着完成要求做到没有');
+  t.ok((await item('阅读清单')).includes('要在 Canvas 里标记完成') && (await item('自测 1')).includes('要拿到 80%') && (await item('自测 2')).includes('要拿到 7.5 分'), '别的几种完成要求也写明白');
   t.ok(/^Safety Induction\s*通过\s*测验$/.test(await item('Safety Induction')), '交过的只写结果，不再重复「已完成」');
   t.ok(/^自我介绍\s*讨论$/.test(await item('自我介绍')), '没有截止日期也没有要求的，不多写');
   t.ok((await t.text(page, '#module-402')).includes('要先完成「Unit outline」'), '没开放的模块说清楚要先做什么');

@@ -458,6 +458,9 @@ export function messyData() {
           { id: 43, title: '自我介绍', type: 'Discussion', content_id: 7302, html_url: '{BASE}/courses/201/modules/items/43' },
           { id: 44, title: 'Safety Induction', type: 'Quiz', content_id: 31, html_url: '{BASE}/courses/201/modules/items/44', completion_requirement: { type: 'min_score', min_score: 10, completed: true } },
           { id: 45, title: 'Design Report 1', type: 'Assignment', content_id: 8002, html_url: '{BASE}/courses/201/modules/items/45', completion_requirement: { type: 'must_submit', completed: false } },
+          { id: 46, title: '阅读清单', type: 'Page', page_url: 'reading', html_url: '{BASE}/courses/201/modules/items/46', completion_requirement: { type: 'must_mark_done', completed: false } },
+          { id: 47, title: '自测 1', type: 'Quiz', content_id: 32, html_url: '{BASE}/courses/201/modules/items/47', completion_requirement: { type: 'min_percentage', min_percentage: 80, completed: false } },
+          { id: 48, title: '自测 2', type: 'Quiz', content_id: 33, html_url: '{BASE}/courses/201/modules/items/48', completion_requirement: { type: 'min_score', min_score: 7.5, completed: false } },
         ] },
         {
           id: 402,

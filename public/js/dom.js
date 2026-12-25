@@ -14,21 +14,16 @@
     return node.id || node.getAttribute('data-key') || node.getAttribute('href') || '';
   }
 
-  function sameKind(a, b) {
-    return a.nodeType === b.nodeType && a.nodeName === b.nodeName;
-  }
-
   function patchAttributes(from, to) {
-    // 折叠块开没开由用户说了算，重画时两个方向都不动
-    const mine = (name) => name === 'open' && from.nodeName === 'DETAILS';
+    // 折叠块开没开（open）由用户说了算，重画时两个方向都不动
     for (const { name, value } of Array.from(to.attributes)) {
-      if (from.getAttribute(name) !== value && !mine(name)) from.setAttribute(name, value);
+      if (from.getAttribute(name) !== value && name !== 'open') from.setAttribute(name, value);
     }
     for (const { name } of Array.from(from.attributes)) {
-      if (!to.hasAttribute(name) && !mine(name)) from.removeAttribute(name);
+      if (!to.hasAttribute(name) && name !== 'open') from.removeAttribute(name);
     }
-    // 勾选状态要改属性才生效；输入框里打了一半的字不动
-    if (from.nodeName === 'INPUT' && /^(checkbox|radio)$/.test(from.type)) from.checked = to.hasAttribute('checked');
+    // 勾选框点过一次以后，改 checked 属性才生效；输入框里打了一半的字不动
+    if (from.type === 'checkbox') from.checked = to.checked;
   }
 
   function patchNode(from, to) {
@@ -45,11 +40,11 @@
 
   function patchChildren(from, to) {
     const next = Array.from(to.childNodes);
-    const wanted = new Set(next.map(keyOf).filter(Boolean));
+    const wanted = new Set(next.map(keyOf));
     const existing = new Map();
     from.childNodes.forEach((child) => {
       const key = keyOf(child);
-      if (key && !existing.has(key)) existing.set(key, child);
+      if (!existing.has(key)) existing.set(key, child);
     });
 
     let cursor = from.firstChild;
@@ -60,14 +55,14 @@
     };
     for (const node of next) {
       // 光标处的旧节点在新内容里已经没有了，先删掉，后面的就不用挪位置
-      while (cursor && keyOf(cursor) && !wanted.has(keyOf(cursor))) drop();
+      while (cursor && !wanted.has(keyOf(cursor))) drop();
       const key = keyOf(node);
       let match = null;
       if (key) {
-        match = existing.get(key) || null;
+        match = existing.get(key);
         existing.delete(key);
       } else if (cursor && !keyOf(cursor)) match = cursor;
-      if (match && sameKind(match, node)) {
+      if (match && match.nodeName === node.nodeName) {
         if (match === cursor) cursor = cursor.nextSibling;
         else from.insertBefore(match, cursor);
         patchNode(match, node);

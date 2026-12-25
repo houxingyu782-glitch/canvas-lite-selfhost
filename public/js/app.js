@@ -25,7 +25,7 @@
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.6.1';
+  const VERSION = '2.7.0';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
@@ -280,11 +280,20 @@
     onAuthError: sessionExpired,
   });
 
-  const peekList = (source) => store.peek(source.key) || [];
+  // 正在画某一块的时候，读过的数据都记在这里：以后哪一份变了，就重画用到它的那一块
+  let reading = null;
+
+  /** 看一份数据：有就用，没有也不去取 */
+  function peek(source) {
+    if (reading) reading.add(source.key);
+    return store.peek(source.key);
+  }
+
+  const peekList = (source) => peek(source) || [];
 
   let courseMemo = { raw: undefined, list: [], colors: new Map() };
   function courseInfo() {
-    const raw = store.peek('courses');
+    const raw = peek(DATA.courses);
     if (raw !== courseMemo.raw) {
       const list = sortCourses(raw);
       courseMemo = { raw, list, colors: courseColorIndex(list, COLORS.length) };
@@ -311,23 +320,27 @@
   }
 
   let dataVersion = 0;
-  let agendaMemo = { stamp: '', list: null };
+  let agendaMemo = { stamp: '', list: null, read: null };
   /** 「今天」的时间线；Planner 和 To-do 都还没拿到过就返回 null */
   function agendaNow() {
-    const planner = store.peek('planner');
-    const todo = store.peek('todo');
+    const planner = peek(DATA.planner);
+    const todo = peek(DATA.todo);
     if (!planner && !todo) return null;
     const stamp = `${dataVersion}:${Math.floor(Date.now() / 30000)}`;
     if (agendaMemo.stamp !== stamp) {
-      const { time_zone: zone } = store.peek('profile') || {};
-      agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment, zone }) };
+      const outer = reading;
+      reading = new Set(); // 排时间线时还查了各门课的作业，也要记下来：直接用上次排好的那一份时，等于也读了它们
+      const { time_zone: zone } = peek(DATA.profile) || {};
+      agendaMemo = { stamp, list: buildAgenda(planner, todo, { lookup: cachedAssignment, zone }), read: reading };
+      reading = outer;
     }
+    if (reading) agendaMemo.read.forEach((key) => reading.add(key));
     return agendaMemo.list;
   }
 
   let feedMemo = { raw: undefined, list: [] };
   function feedItems() {
-    const raw = store.peek('feed');
+    const raw = peek(DATA.feed);
     if (raw !== feedMemo.raw) feedMemo = { raw, list: newestFirst((raw || []).map((a) => normalizeAnnouncement(a))) };
     return feedMemo.list;
   }
@@ -656,31 +669,23 @@
 
   function draw(area, renew) {
     const sources = new Map();
-    const watching = new Set();
-    const context = {
-      params: area.params,
-      query: area.query,
-      /** 读一份数据；没有或者旧了会自动去取，取回来后这一块重画 */
-      use(source) {
-        sources.set(source.key, source);
-        watching.add(source.key);
-        return store.use(source, { renew });
-      },
-      /** 有就用，没有也不去取；变了同样会重画 */
-      peek(source) {
-        watching.add(source.key);
-        return store.peek(source.key);
-      },
+    /** 读一份数据；没有或者旧了会自动去取 */
+    const use = (source) => {
+      sources.set(source.key, source);
+      reading.add(source.key);
+      return store.use(source, { renew });
     };
+    reading = new Set();
     let out;
     try {
-      out = area.view(context);
+      out = area.view({ params: area.params, query: area.query, use });
     } catch (err) {
       console.error(err);
       const box = errorBox({ message: '这一页没能显示出来', kind: 'broken' });
       out = { title: '出错了', html: area === base ? page(box) : box };
     }
-    Object.assign(area, { sources, watching, title: out.title || '' });
+    Object.assign(area, { sources, watching: reading, title: out.title || '' });
+    reading = null;
     return out;
   }
 
@@ -698,7 +703,7 @@
   function paintBase({ renew = false, reset = false } = {}) {
     if (base.view === setupView && !reset) return; // 登录表单填到一半不能动
     const out = draw(base, renew);
-    if (base.view !== setupView) store.use(DATA.courses, { renew }); // 侧栏、搜索、角标都靠它，用不到它的页面（设置）也要有
+    if (base.view !== setupView) [DATA.courses, DATA.profile].forEach((source) => store.use(source, { renew })); // 每一页都有的侧栏、角标、头像要用
     if (reset) app.innerHTML = out.html;
     else patch(app, out.html);
     showBusy(base, app);
@@ -751,8 +756,8 @@
       $($('#f-base').value ? '#f-token' : '#f-base').focus({ preventScroll: true });
       return void prefillAddress();
     }
-    // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上
-    if (document.activeElement === document.body) app.focus({ preventScroll: true });
+    // 刚才点的东西随旧页面一起没了：焦点放到新页面上，键盘和读屏才接得上。刚打开时不用，第一下 Tab 该落在「跳到主要内容」上
+    if (state.touched && document.activeElement === document.body) app.focus({ preventScroll: true });
     prefetchSoon();
   }
 
@@ -787,7 +792,7 @@
 
     const list = courses();
     const tab = base.courseId ? courseTab(base.query) : 'overview';
-    const profile = store.peek('profile');
+    const profile = peek(DATA.profile);
     const themeIcon = { auto: 'monitor', light: 'sun', dark: 'moon' }[config.theme || 'auto'];
 
     patch(sidebar, `
@@ -833,7 +838,7 @@
         ${actions}
         <button class="icon-btn only-mobile" data-action="search" type="button" aria-label="搜索">${icon('search')}</button>
         <button class="icon-btn" data-action="refresh" type="button" aria-label="刷新数据" title="刷新">${icon('refresh')}</button>
-        <a class="avatar-btn only-mobile" href="#/me" aria-label="我的与设置">${avatarHtml(store.peek('profile'), 32)}</a>
+        <a class="avatar-btn only-mobile" href="#/me" aria-label="我的与设置">${avatarHtml(peek(DATA.profile), 32)}</a>
       </div>
     </header>`;
   }
@@ -1105,7 +1110,7 @@
       const profile = await API.testConnection(login);
       // 能用，这才换上。还是同一个人的话，上次的数据接着用；换了人就全部清掉
       const renewing = API.isConfigured();
-      const samePerson = address === config.baseUrl && (store.peek('profile') || {}).id === profile.id;
+      const samePerson = address === config.baseUrl && (peek(DATA.profile) || {}).id === profile.id;
       const target = state.returnTo || '#/home';
       API.cancelAll();
       API.setConfig(login);
@@ -1128,7 +1133,7 @@
 
   /* ============================ 页面：今天 ============================ */
 
-  function todayView({ use, peek }) {
+  function todayView({ use }) {
     const now = new Date();
     const profile = use(DATA.profile);
     const courseRes = use(DATA.courses);
@@ -1336,7 +1341,7 @@
 
   /* ============================ 页面：课程列表 ============================ */
 
-  function coursesView({ use, peek }) {
+  function coursesView({ use }) {
     const res = use(DATA.courses);
     const all = courses();
     // 卡片上的「下一项」先看时间线；各门课的作业列表到了再补全，变了会跟着重画
@@ -1388,7 +1393,7 @@
 
   /* ============================ 页面：课程详情 ============================ */
 
-  function courseView({ params, query, use, peek }) {
+  function courseView({ params, query, use }) {
     const res = use(DATA.courses);
     const course = findCourse(params[0]);
     if (!course) {
@@ -1433,7 +1438,7 @@
             ${COURSE_TABS.map(([key, label]) => `<a data-replace-route class="${tab === key ? 'on' : ''}" ${tab === key ? 'aria-current="page"' : ''} href="${tabHref(course.id, key)}">${label}</a>${key === 'modules' && ed ? edLinkHtml(ed) : ''}`).join('')}
           </nav>
         </header>
-        <div id="course-body" class="course-body" data-course-id="${esc(course.id)}">${body(course, { query, use, peek, ed })}</div>
+        <div id="course-body" class="course-body" data-course-id="${esc(course.id)}">${body(course, { query, use, ed })}</div>
       </div>`,
     };
   }
@@ -1701,7 +1706,12 @@
     discussion: ['讨论', 'chat'], externaltool: ['工具', 'external'], externalurl: ['链接', 'link'],
   };
 
-  const REQUIREMENTS = { must_view: '要打开看过', must_submit: '要提交', must_contribute: '要发言', must_mark_done: '要标记为完成' };
+  /** 老师给这一项设的完成要求。「看过」「标记完成」只认在 Canvas 里做的：这里只读，不会替人打勾 */
+  function requirementText({ type, min_score: score, min_percentage: percent }) {
+    if (type === 'min_score' && score != null) return `要拿到 ${formatScore(score)} 分`;
+    if (type === 'min_percentage' && percent != null) return `要拿到 ${formatScore(percent)}%`;
+    return { must_view: '要在 Canvas 里看过', must_submit: '要提交', must_contribute: '要发言', must_mark_done: '要在 Canvas 里标记完成' }[type] || '有完成要求';
+  }
 
   /** 每一项下面的小字：什么时候截止、交了没有；老师设了完成要求的，做到没有 */
   function moduleItemMeta(item, course) {
@@ -1717,7 +1727,7 @@
       add(`due due-${due.tone}`, due.overdue ? due.label : `${due.label} 截止`);
     }
     const rule = item.completion_requirement;
-    if (rule && !rule.completed) add('', rule.type === 'min_score' ? `要拿到 ${formatScore(rule.min_score)} 分` : REQUIREMENTS[rule.type] || '有完成要求');
+    if (rule && !rule.completed) add('', requirementText(rule));
     else if (rule && !st.done) add('t-ok', '已完成');
     return parts.length ? `<span class="row-meta">${parts.join('')}</span>` : '';
   }
@@ -1901,7 +1911,7 @@
 
   /* ============================ 页面：成绩 ============================ */
 
-  function gradesView({ use, peek }) {
+  function gradesView({ use }) {
     const res = use(DATA.courses);
     const list = courses();
 
@@ -2170,9 +2180,8 @@
     media_recording: '音视频', student_annotation: '在线批注', external_tool: '外部工具', on_paper: '纸质', none: '无需提交', not_graded: '不计分',
   };
 
-  function assignmentDetail({ params: [courseId, id], use, peek }) {
+  function assignmentDetail({ params: [courseId, id], use }) {
     const res = use(DATA.assignment(courseId, id));
-    peek(DATA.assignments(courseId));
     // 完整内容没到之前，先用手上的那一条垫着：作业列表里的少了评语，成绩分组里的连作业说明也没有
     const a = res.data || cachedAssignment(courseId, id);
     const href = canvasHref((a && a.html_url) || `/courses/${courseId}/assignments/${id}`);
@@ -2286,7 +2295,7 @@
     const assessed = rows.some((r) => r.points != null || r.rating || r.comment);
     const scored = rows.some((r) => r.points != null);
     const sum = (pick) => rows.reduce((total, r) => total + ((r.counts && pick(r)) || 0), 0);
-    const max = settings.hide_points ? 0 : sum((r) => r.max);
+    const max = settings.hide_points || settings.hide_score_total ? 0 : sum((r) => r.max); // 老师可以选不给学生看分数，或者不给看总分
 
     return `<section class="detail-section" data-key="rubric">
       <div class="detail-section-head">
@@ -2315,7 +2324,7 @@
   }
 
   function commentsHtml(sub) {
-    const me = store.peek('profile');
+    const me = peek(DATA.profile);
     const comments = present(sub.submission_comments).map((c) => {
       const media = c.media_comment && linkHref(c.media_comment.url);
       return {
@@ -2394,7 +2403,7 @@
 
   const FROM_ANNOUNCEMENTS = new Set(['today', 'feed', 'announcements', 'overview']);
 
-  function announcementDetail({ params: [courseId, id], query, use, peek }) {
+  function announcementDetail({ params: [courseId, id], query, use }) {
     const listed = [...(peek(DATA.announcements(courseId)) || []), ...(peek(DATA.feed) || [])].find((a) => String(a.id) === id);
     const res = listed ? { data: listed } : use(DATA.topic(courseId, id));
     const a = normalizeAnnouncement(res.data || {}, courseId);
@@ -2404,7 +2413,6 @@
     const discussion = !!res.data && !listed && (typeof flag === 'boolean' ? !flag : !FROM_ANNOUNCEMENTS.has(query.get('from')));
     const kind = discussion ? '讨论' : '公告';
     const replies = discussion && Number(res.data.discussion_subentry_count);
-    peek(DATA.assignments(courseId));
     const graded = discussion && assignmentId != null ? cachedAssignment(courseId, assignmentId) || res.data.assignment : null;
     const href = canvasHref(a.htmlUrl || `/courses/${courseId}/discussion_topics/${id}`);
     return {
@@ -2686,7 +2694,7 @@
       toast({ auto: '外观：跟随系统', light: '外观：浅色', dark: '外观：深色' }[next]);
     },
     'copy-ics': async () => {
-      const done = await copyText(calendarFeedUrl(store.peek('profile')));
+      const done = await copyText(calendarFeedUrl(peek(DATA.profile)));
       toast(done ? '订阅链接已复制' : '复制失败，长按上面的地址手动复制', done ? 'ok' : 'danger');
     },
     'mark-all-read': () => {

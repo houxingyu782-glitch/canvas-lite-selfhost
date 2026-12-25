@@ -15,6 +15,7 @@ import { messy } from './e2e/messy.mjs';
 import { offline } from './e2e/offline.mjs';
 import { phone } from './e2e/phone.mjs';
 import { limited } from './e2e/limited.mjs';
+import { manyItems, rareFeedback, rareMoments } from './e2e/rare.mjs';
 import { trouble } from './e2e/trouble.mjs';
 
 const SCENARIOS = {
@@ -31,6 +32,9 @@ const SCENARIOS = {
   '搜索：键盘和各种结果': searching,
   '设置里的按钮、换令牌换到一半': settings,
   '模块：讨论和老师贴的链接': moduleLinks,
+  '少见的评语、评分表和成绩页': rareFeedback,
+  '东西太多，没有全列出来': manyItems,
+  '只用键盘、改窗口大小、页面一直开着': rareMoments,
 };
 
 const words = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
