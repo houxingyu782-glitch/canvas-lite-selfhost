@@ -20,6 +20,8 @@ const DEVICES = {
   desktop: { viewport: { width: 1440, height: 900 } },
 };
 
+const tidy = (text) => (text || '').replace(/\s+/g, ' ').trim();
+
 function createTest(browser) {
   const lines = [];
   const results = [];
@@ -30,6 +32,7 @@ function createTest(browser) {
   const t = {
     lines,
     results,
+    allowed: /favicon|Failed to load resource/i, // 控制台里这些不算报错：接口故意返回错误时浏览器会自己记一条
 
     step(title) {
       lines.push(`  [${title}]`);
@@ -103,7 +106,10 @@ function createTest(browser) {
       return page.waitForFunction(check, arg).then(() => true, () => false);
     },
 
-    text: async (page, selector) => ((await page.textContent(selector)) || '').replace(/\s+/g, ' ').trim(),
+    text: async (page, selector) => tidy(await page.textContent(selector)),
+
+    /** 每一个的文字，用 ｜ 连起来 */
+    texts: async (page, selector) => (await page.locator(selector).allTextContents()).map(tidy).join('｜'),
 
     async shot(page, file, fullPage = true) {
       const style = await page.addStyleTag({ content: '.tabbar,.toast{visibility:hidden!important}' });
@@ -123,8 +129,7 @@ function createTest(browser) {
           lines.push(`      当时停在 ${page.url()}`);
         }));
       }
-      // 接口故意返回错误时浏览器会自己记一条，不算
-      const real = errors.filter((text) => !/favicon|Failed to load resource/i.test(text));
+      const real = errors.filter((text) => !t.allowed.test(text));
       t.ok(!real.length, `控制台无报错${real.length ? `：${real.slice(0, 3).join(' | ')}` : ''}`);
       for (const cleanup of cleanups) await cleanup().catch(() => {});
     },

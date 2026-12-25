@@ -105,6 +105,42 @@ test('过期了：先给旧的，后台更新；重启后还在，而且只解�
   assert.equal(store.peek('no-time'), store.peek('no-time'), '只解析一次');
 });
 
+test('存在本机的样子不对（写坏了、以后换了格式）：当没有，重新取', async () => {
+  const storage = fakeStorage();
+  storage.setItem('canvas-lite.data.todo', `${START}|{"a":1}`);
+  storage.setItem('canvas-lite.data.courses', `${START}+|[1]`);
+  const store = createStore({ storage, usable: (key, data) => Array.isArray(data) });
+  const todo = source('todo', [[2]]);
+  assert.equal(store.use(todo).data, undefined);
+  await settle();
+  assert.deepEqual(store.use(todo).data, [2]);
+  assert.equal(store.peek('courses').truncated, true, '样子对的照常用');
+});
+
+test('手机时间往回调过：以前存的时间在将来，当成旧的重新取，不会一直不更新', async () => {
+  const storage = fakeStorage();
+  storage.setItem('canvas-lite.data.todo', `${START + 40 * 24 * 60 * MINUTE}|[1]`);
+  storage.setItem('canvas-lite.data.modules:101', `${START + 1}|[1]`);
+  const store = createStore({ storage });
+  const todo = source('todo', [[2]]);
+  assert.deepEqual(store.use(todo, { renew: true }).data, [1], '先用着');
+  await settle();
+  assert.deepEqual(store.use(todo).data, [2]);
+  const modules = source('modules:101', [[2]]);
+  await store.prefetch(modules);
+  assert.equal(modules.calls, 1, '预取也不会跳过');
+
+  // 开着的时候往回调：刚失败过的也不用等到「将来」才能再试
+  const courses = source('courses', [fail('server'), [3]]);
+  mock.timers.setTime(START + 60 * MINUTE);
+  store.use(courses);
+  await settle();
+  mock.timers.setTime(START);
+  store.use(courses);
+  await settle();
+  assert.deepEqual(store.use(courses).data, [3]);
+});
+
 test('刷新失败：继续用旧数据，但带上失败原因和旧数据的时间', async () => {
   const store = createStore({ storage: fakeStorage() });
   const s = source('planner', [['旧'], fail('network'), ['新']]);

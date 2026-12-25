@@ -25,7 +25,7 @@
   const { patch } = window.CanvasDom;
 
   const config = API.loadConfig();
-  const VERSION = '2.7.0';
+  const VERSION = '2.7.1';
 
   const root = document.documentElement;
   const shell = document.getElementById('shell');
@@ -273,9 +273,12 @@
     topic: (c, id) => ({ key: `ann:${c}:${id}`, ttl: 5 * MIN, get: () => API.announcement(c, id) }),
   };
 
+  const SINGLE = /^(profile|expiry|assignment:|page:|front:|ann:)/; // 这几种一份是一个对象，其余的都是列表
+
   const store = window.CanvasStore.createStore({
     storage: (() => { try { return window.localStorage; } catch (e) { return null; } })(),
     keep: [DATA.profile, DATA.courses, DATA.planner, DATA.todo, DATA.feed].map((source) => source.key),
+    usable: (key, data) => !!data && typeof data === 'object' && Array.isArray(data) !== SINGLE.test(key),
     onChange: dataChanged,
     onAuthError: sessionExpired,
   });
@@ -675,7 +678,8 @@
       reading.add(source.key);
       return store.use(source, { renew });
     };
-    reading = new Set();
+    const watching = new Set();
+    reading = watching;
     let out;
     try {
       out = area.view({ params: area.params, query: area.query, use });
@@ -684,7 +688,7 @@
       const box = errorBox({ message: '这一页没能显示出来', kind: 'broken' });
       out = { title: '出错了', html: area === base ? page(box) : box };
     }
-    Object.assign(area, { sources, watching: reading, title: out.title || '' });
+    Object.assign(area, { sources, watching, title: out.title || '' });
     reading = null;
     return out;
   }
@@ -774,6 +778,16 @@
     ['grades', '成绩', 'chart', '#/grades'],
   ];
 
+  /** 侧栏里的课程。切课时停在同一个栏目 */
+  function courseLinks() {
+    const tab = base.courseId ? courseTab(base.query) : 'overview';
+    return courses().map((c) => `
+      <a href="${tabHref(c.id, tab)}" data-course="${esc(c.id)}" ${String(c.id) === base.courseId ? 'aria-current="true"' : ''} title="${esc(c.name)}">
+        <span class="dot" style="--c:${colorOf(c.id)}"></span>
+        <span class="sb-course-text"><b>${esc(courseCode(c))}</b><small>${esc(splitCourseTitle(c).name)}</small></span>
+      </a>`).join('');
+  }
+
   function updateChrome() {
     const visible = API.isConfigured() && !root.classList.contains('no-chrome');
     sidebar.hidden = !visible;
@@ -781,7 +795,13 @@
     document.body.classList.toggle('has-chrome', visible);
     if (!visible) return;
 
-    const count = badges();
+    // 某一份数据有问题时，角标和课程不列就是了，导航不能跟着不见
+    let links = '';
+    let count = {};
+    try {
+      links = courseLinks();
+      count = badges();
+    } catch (err) { console.error(err); }
     const active = base.nav;
     const badge = (key) => (count[key] ? `<span class="badge" aria-label="${count[key]} 项">${count[key] > 99 ? '99+' : count[key]}</span>` : '');
 
@@ -790,8 +810,6 @@
         <span class="tab-ico">${icon(ic)}${badge(key)}</span><span>${label}</span>
       </a>`).join(''));
 
-    const list = courses();
-    const tab = base.courseId ? courseTab(base.query) : 'overview';
     const profile = peek(DATA.profile);
     const themeIcon = { auto: 'monitor', light: 'sun', dark: 'moon' }[config.theme || 'auto'];
 
@@ -806,14 +824,8 @@
           return `<a href="${href}" data-nav="${key}" class="${on ? 'active' : ''}" ${on ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span>${badge(key)}</a>`;
         }).join('')}
       </nav>
-      ${list.length ? `<div class="sb-label">我的课程</div>
-      <nav class="sb-courses" id="course-links" aria-label="切换课程">
-        ${list.map((c) => `
-          <a href="${tabHref(c.id, tab)}" data-course="${esc(c.id)}" ${String(c.id) === base.courseId ? 'aria-current="true"' : ''} title="${esc(c.name)}">
-            <span class="dot" style="--c:${colorOf(c.id)}"></span>
-            <span class="sb-course-text"><b>${esc(courseCode(c))}</b><small>${esc(splitCourseTitle(c).name)}</small></span>
-          </a>`).join('')}
-      </nav>` : '<div class="sb-courses"></div>'}
+      ${links ? `<div class="sb-label">我的课程</div>
+      <nav class="sb-courses" id="course-links" aria-label="切换课程">${links}</nav>` : '<div class="sb-courses"></div>'}
       <div class="sb-foot">
         <a class="sb-user ${active === 'me' ? 'active' : ''}" href="#/me">
           ${avatarHtml(profile, 30)}<span>${esc(profile ? fullName(profile) : '我的')}</span>
@@ -865,7 +877,7 @@
   function errorHint(err) {
     if (err.kind === 'rate') return 'Canvas 对每个账号每 10 分钟有请求上限，等几分钟再刷新即可。';
     if (err.kind === 'network' && navigator.onLine === false) return '现在没有网络，连上以后会自动重试。';
-    if (err.kind === 'broken') return '可以刷新页面试试；一直这样的话，到「设置」里清除本地缓存。';
+    if (err.kind === 'broken') return '重试没用的话，清掉存在本机的数据重新取一遍。';
     return '';
   }
 
@@ -876,6 +888,7 @@
       <p class="error-title">${esc((err && err.message) || '出了点问题')}</p>
       ${hint ? `<p class="error-hint">${esc(hint)}</p>` : ''}
       <button class="btn" data-action="retry" type="button">${icon('refresh')} 重试</button>
+      ${err && err.kind === 'broken' ? '<button class="btn" data-action="clear-cache" type="button">清除本地缓存</button>' : ''}
     </div>`;
   }
 
@@ -1182,13 +1195,14 @@
               ${statCard('7 天内', n(week), 'accent', '#agenda')}
               ${statCard('未读公告', unread, 'info', '#/feed')}
             </div>
-            ${weekStrip(agenda || [], now)}
+            ${weekStrip(agenda, now)}
             <section class="section" id="agenda">
               <div class="section-head">
                 <h2>日程</h2>
                 <label class="switch"><input type="checkbox" data-action="toggle-done" ${state.prefs.hideDone ? 'checked' : ''}><span>隐藏已完成</span></label>
               </div>
               ${agenda ? agendaHtml(agenda, now, partial) : waiting ? skeleton('list') : errorBox(todo.error || planner.error)}
+              ${agenda && isDenied(planner) ? '<p class="empty-inline">学校没有开放完整的日程，这里只列得出 Canvas 待办里要交的作业。</p>' : ''}
             </section>
           </div>
 
@@ -1218,16 +1232,17 @@
     </a>`;
   }
 
+  /** agenda 为 null 表示还不知道有什么，不能说「0 项」 */
   function weekStrip(agenda, now) {
     const days = Array.from({ length: 7 }, (_, i) => {
       const d = addDays(now, i);
-      const items = agenda.filter((x) => x.day && !x.overdue && !x.closed && dayDiff(x.day, now) === i);
+      const items = (agenda || []).filter((x) => x.day && !x.overdue && !x.closed && dayDiff(x.day, now) === i);
       const open = items.filter((x) => !x.done && x.actionable).length;
       return `<a class="wd ${i === 0 ? 'is-today' : ''} ${items.length ? 'has-items' : ''}" href="#day-${dayKey(d)}" data-action="scroll-to">
         <span class="wd-week">${i === 0 ? '今天' : fmtWeek(d)}</span>
         <span class="wd-date">${d.getDate()}</span>
         <span class="wd-dots">${items.slice(0, 4).map((x) => `<i style="--c:${colorOf(x.courseId)}" class="${x.done ? 'done' : ''}"></i>`).join('')}</span>
-        <span class="sr-only">${open} 项待完成</span>
+        ${agenda ? `<span class="sr-only">${open} 项待完成</span>` : ''}
       </a>`;
     });
     return `<nav class="week-strip" aria-label="未来 7 天">${days.join('')}</nav>`;
@@ -1372,7 +1387,7 @@
   function courseTile(course, assignments, waiting) {
     const title = splitCourseTitle(course);
     const grade = courseGrade(course);
-    const agenda = agendaNow();
+    const agenda = waiting ? null : agendaNow(); // 只到了一半时别急着说「下一项」是哪个，可能还有更早的
     const known = !!assignments || !!agenda;
     const work = upcomingWork(course.id, assignments, agenda);
     const due = work.length ? dueMeta(work[0].dueAt) : null;
@@ -2727,6 +2742,7 @@
       store.clear();
       state.feedIds = null;
       paintBase({ renew: true });
+      if (detail.open) paintDetail({ renew: true });
       toast('本地缓存已清除', 'ok');
       return undefined;
     },

@@ -25,7 +25,7 @@ export async function course(t) {
   await page.waitForSelector('.assignment-row');
   t.ok(await page.locator('.assignment-row').count() === 5, '翻页拿全 5 个作业');
   let body = await page.textContent('#course-body');
-  t.ok(body.includes('已截止') && body.includes('无截止时间'), '按截止时间分组');
+  t.ok((await t.texts(page, '#course-body .section-head')) === '未来 7 天2｜更晚1｜已截止1｜无截止时间1', '按截止时间分组');
   t.ok(body.includes('缺交'), '显示缺交状态');
   await page.locator('.filter', { hasText: '待完成' }).click();
   await page.waitForURL('**/#/course/101?tab=assignments&filter=todo');
@@ -103,6 +103,7 @@ export async function course(t) {
   await page.locator('#sheet a[data-course="102"]').click();
   await page.waitForURL('**/#/course/102?tab=announcements');
   t.ok(await page.locator('#course-body .ann-row', { hasText: 'Homework 8 截止时间提醒' }).waitFor({ timeout: 8000 }).then(() => true, () => false), '切课后保留当前栏目');
+  t.ok(await page.locator('#course-body .ctag').count() === 0, '在课程里看公告，不用每条都写是哪门课');
   t.ok(await page.locator('#sheet').isHidden(), '切课后弹层收起');
   await page.waitForTimeout(300);
   t.ok(await page.locator('.tabs a[data-ed-link]').count() === 0, '没有 Ed（或 Ed 被隐藏）的课程不显示入口');
