@@ -21,7 +21,7 @@ const DAY = 86400000;
  * options.data：一份数据（mock-data.mjs 里的函数生成）；options.port：0 = 随便挑一个空闲端口
  * 返回的 mock 上可以随时改这几个开关：
  *   mock.token     现在有效的令牌（改掉就等于在 Canvas 里撤销了旧令牌）
- *   mock.failing   (path) => 'server' | 'rate' | 'forbidden' | 'html' | undefined，让某些接口出错
+ *   mock.failing   (path) => 'server' | 'rate' | 'forbidden' | 'expired' | 'html' | undefined，让某些接口出错
  *   mock.delay     每个请求先等多少毫秒，也可以是 (path) => 毫秒
  *   mock.requests  收到过的请求地址，按先后
  */
@@ -50,11 +50,7 @@ export async function createMock({ data = basicData(), port = 0 } = {}) {
       return;
     }
 
-    if (req.headers.authorization !== `Bearer ${mock.token}`) {
-      json(401, { errors: [{ message: 'Invalid access token.' }] }, { 'www-authenticate': 'Bearer realm="canvas-lms"' });
-      return;
-    }
-    const failure = FAILURES[mock.failing(path)];
+    const failure = FAILURES[req.headers.authorization === `Bearer ${mock.token}` ? mock.failing(path) : 'expired'];
     if (failure) {
       send(res, failure.status, failure.text, failure.headers);
       return;
@@ -119,6 +115,7 @@ const notManageable = () => ({ status: 401, body: { errors: [{ message: 'You are
 const FAILURES = {
   server: { status: 500, text: JSON.stringify({ errors: [{ message: 'An error occurred.' }] }) },
   forbidden: { status: 401, text: JSON.stringify(notAuthorized().body) },
+  expired: { status: 401, text: JSON.stringify({ errors: [{ message: 'Invalid access token.' }] }), headers: { 'www-authenticate': 'Bearer realm="canvas-lms"' } },
   rate: { status: 403, text: '403 Forbidden (Rate Limit Exceeded)\n', headers: { 'content-type': 'text/plain', 'x-rate-limit-remaining': '-12.5' } },
   // 校园网、酒店 Wi-Fi 的认证页：状态码是 200，内容却是网页
   html: { status: 200, text: '<html><title>Wi-Fi Login</title></html>', headers: { 'content-type': 'text/html' } },

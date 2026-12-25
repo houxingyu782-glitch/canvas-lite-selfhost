@@ -118,7 +118,8 @@ export async function trouble(t) {
   await page.goto(`${site.app}/#/course/101?tab=assignments`);
   await page.waitForSelector('.assignment-row');
   mock.token = 'another-token-abcdef0123456789';
-  await refresh();
+  // 后台的预取可能先碰到，那时已经回到登录页，没有刷新按钮可点了
+  await page.evaluate(() => { const button = document.querySelector('[data-action="refresh"]'); if (button) button.click(); });
   t.ok(await t.appears(page, '#setup-form .note', '令牌已失效'), '回到登录页并说明原因');
   t.ok((await page.inputValue('#f-base')) === site.base, '学校地址还在，只用重新粘贴令牌');
   await page.fill('#f-token', mock.token);

@@ -160,7 +160,7 @@ npx playwright install chromium
 npm test
 ```
 
-`npm test` 先跑单元测试，再用真浏览器、模拟 Canvas 和测试令牌跑端到端测试，一共十来秒，不需要真实令牌。端口都是随机挑的，不会和正在运行的 `npm start` 冲突。
+`npm test` 先跑单元测试，再用真浏览器、模拟 Canvas 和测试令牌跑端到端测试，一共二十来秒，不需要真实令牌。端口都是随机挑的，不会和正在运行的 `npm start` 冲突。
 
 ```
 public/
